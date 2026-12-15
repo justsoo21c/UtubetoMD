@@ -1,0 +1,725 @@
+<!--
+  prototype shell: the review chrome every prototype starts from.
+
+  Keep this comment in the prototype you grow from here: it is the contract,
+  and later turns work from that file rather than from this one.
+
+  Contract (extend product screens; keep the review shell):
+  - Product:  .sh-stage contains only end-user product UI. Keep review notes,
+               rationale, instructions, and approval controls in conversation.
+  - Screens:  <section data-screen="slug" data-title="Label"> inside .sh-stage.
+               The selector, arrow keys, and #hash routing build themselves.
+               Use one option per product destination or distinct surface,
+               named by its product role. Keep baselines, variants, comparison
+               labels, steps, indexes, and progress out of names and states.
+               Links may use href="#slug".
+  - States:   "Default" is automatic. A screen declares only representative
+               presets in data-states="Empty,Error". Use natural, screen-specific
+               names. Reserve presets for important multi-step results, forced
+               data or errors, or materially different structure; keep one-click
+               and transient states as interactions. Use data-when="Empty" on
+               preset-only elements. Call prototypeShell.setState("Name") on
+               entry and setState("Default") on exit, including when repeated
+               actions cross a preset condition.
+  - Viewport: "vp (m)" cycles full / 390 / 768. The 390 preset is a
+               fixed-height, internally scrolling phone frame. Start a
+               mobile-first prototype by adding class="sh-vp-390" to <body>
+               (or a bootstrap classList.add before the chrome script runs).
+  - Pinning:  keep in-frame bars (tab bars, CTAs) inside the phone with
+               position: sticky; position: fixed pins to the browser window.
+  - Tokens:   replace the project-tokens block with project tokens copied
+               verbatim. Map differing names to --background, --foreground, and
+               --font afterwards; replace network fonts with a system stack and
+               note that substitution. Without a design system, keep this
+               palette as the finished style. When the project ships dark
+               tokens, copy them under .sh-theme-dark, which the shell sets
+               on both the root element and body, so :root.sh-theme-dark and
+               body.sh-theme-dark work too. A .dark class or a
+               prefers-color-scheme media query copied verbatim would follow
+               the reviewer's system instead of the toggle.
+  - Theme:    the light / dark switch (t) changes the product surface only.
+               It appears only when a .sh-theme-dark rule declares dark tokens,
+               so a prototype without them carries no theme control. Prototypes
+               always load light; the review bar keeps its own dark styling in
+               both themes so it still reads as chrome.
+  - Placeholders: .wf-pic stands in for pictures the prototype has no real
+               files for. Use real text everywhere text belongs.
+
+  - Chrome:   Keep exactly the screen selector, selected-screen state selector,
+               viewport cycle, and theme toggle.
+
+  Self-contained by design: no build, no framework, no network.
+-->
+<meta charset="utf-8">
+<title>UtubetoMD 시안</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* ── project tokens: copied verbatim from app/globals.css ── */
+  :root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --secondary: oklch(0.97 0 0);
+    --secondary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.556 0 0);
+    --accent: oklch(0.97 0 0);
+    --accent-foreground: oklch(0.205 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --ring: oklch(0.708 0 0);
+    --radius: 0.625rem;
+    /* font: Geist (network) replaced by a system stack */
+    --font: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+    --mono: ui-monospace, Consolas, "D2Coding", monospace;
+  }
+  .sh-theme-dark {
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.556 0 0);
+  }
+
+  /* ── review chrome (sh-*): keep; extend product styles elsewhere ── */
+  * { box-sizing: border-box }
+  body {
+    margin: 0; padding: 0 0 40px;
+    background: var(--background, #f6f6f6); color: var(--foreground, #3a3a3a);
+    font-family: var(--font, system-ui, sans-serif);
+  }
+  .sh-bar {
+    position: sticky; top: 0; z-index: 999;
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    padding: 8px 12px; background: #191a1c; color: #d7d7d7;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .sh-bar b, .sh-control-label { color: #8a8f98; font-weight: 500 }
+  .sh-control { display: inline-flex; gap: 5px; align-items: center }
+  .sh-bar button {
+    border: 1px solid #3a3d42; background: none; color: inherit;
+    font: inherit; padding: 2px 9px; border-radius: 99px; cursor: pointer;
+  }
+  .sh-bar select {
+    width: 170px; border: 1px solid #3a3d42; background: #232428; color: inherit;
+    font: inherit; padding: 3px 28px 3px 9px; border-radius: 7px; cursor: pointer;
+    color-scheme: dark;
+  }
+  #sh-screen { width: 190px }
+  .sh-bar button.on { background: #d7d7d7; color: #191a1c; border-color: #d7d7d7 }
+  .sh-theme { display: inline-flex; border: 1px solid #3a3d42; border-radius: 99px; overflow: hidden }
+  .sh-theme button { border: 0; border-radius: 0; padding: 2px 10px }
+  .sh-spacer { flex: 1 }
+  .sh-stage { max-width: 960px; margin: 0 auto; padding: 12px 16px 0 }
+  [hidden] { display: none !important }
+
+  /* viewport presets */
+  .sh-vp-390 .sh-stage {
+    max-width: 390px; background: var(--background, #f6f6f6);
+    border: 10px solid #191a1c; border-radius: 28px;
+    padding: 16px 12px; height: min(844px, calc(100dvh - 52px));
+    overflow-y: auto; margin-top: 12px;
+  }
+  .sh-vp-768 .sh-stage {
+    max-width: 768px; border: 1px solid #c4c4c4; border-radius: 12px;
+    padding: 16px; margin-top: 12px;
+  }
+
+  /* placeholders */
+  .wf-pic  { border-radius: 4px; background:
+             repeating-linear-gradient(45deg, #e9e9e9, #e9e9e9 6px, #f2f2f2 6px, #f2f2f2 12px) }
+  .sh-theme-dark .wf-pic { background: repeating-linear-gradient(45deg,
+             color-mix(in srgb, var(--foreground) 16%, transparent) 0 6px,
+             color-mix(in srgb, var(--foreground) 8%, transparent) 6px 12px) }
+
+  /* ── product styles (shadcn-like, token driven) ── */
+  .app { display: flex; flex-direction: column; gap: 24px; padding: 16px 0 }
+  .app-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+  .brand { font-weight: 600; font-size: 15px; letter-spacing: -0.01em }
+  .brand small { color: var(--muted-foreground); font-weight: 400; margin-left: 8px }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin: 0 }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 }
+  h3 { font-size: 15px; font-weight: 600; margin: 0 }
+  p { margin: 0; line-height: 1.6 }
+  .muted { color: var(--muted-foreground); font-size: 14px }
+  .stack { display: flex; flex-direction: column; gap: 12px }
+  .stack-lg { display: flex; flex-direction: column; gap: 20px }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+  .card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border);
+          border-radius: calc(var(--radius) * 1.4); padding: 20px; display: flex; flex-direction: column; gap: 16px }
+  .card-head { display: flex; flex-direction: column; gap: 4px }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px;
+         border-radius: var(--radius); border: 1px solid transparent; font: inherit; font-size: 14px; font-weight: 500;
+         cursor: pointer; background: var(--primary); color: var(--primary-foreground); white-space: nowrap }
+  .btn:disabled { opacity: .5; cursor: not-allowed }
+  .btn-outline { background: var(--background); color: var(--foreground); border-color: var(--border) }
+  .btn-ghost { background: transparent; color: var(--foreground) }
+  .btn-sm { height: 30px; padding: 0 10px; font-size: 13px }
+  .btn-lg { height: 40px; padding: 0 18px }
+  .input, .textarea { width: 100%; height: 38px; border: 1px solid var(--input); border-radius: var(--radius);
+          padding: 0 12px; font: inherit; font-size: 14px; background: transparent; color: var(--foreground) }
+  .input:focus, .textarea:focus { outline: 3px solid color-mix(in srgb, var(--ring) 50%, transparent); border-color: var(--ring) }
+  .input[aria-invalid="true"] { border-color: var(--destructive) }
+  .field { display: flex; flex-direction: column; gap: 6px }
+  .field label { font-size: 14px; font-weight: 500 }
+  .field-error { color: var(--destructive); font-size: 13px }
+  .badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 99px; font-size: 12px;
+           font-weight: 500; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); white-space: nowrap }
+  .badge-warn { background: color-mix(in srgb, var(--destructive) 10%, var(--background)); color: var(--destructive);
+                border-color: color-mix(in srgb, var(--destructive) 30%, var(--background)) }
+  .badge-solid { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary) }
+  .alert { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; font-size: 14px }
+  .alert-title { font-weight: 600 }
+  .alert-destructive { color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 35%, var(--background)) }
+  .alert-destructive .alert-desc { color: var(--foreground) }
+  .sep { height: 1px; background: var(--border); border: 0; margin: 0 }
+  .kbd-time { font-family: var(--mono); font-size: 13px; background: var(--muted); padding: 1px 6px; border-radius: 4px }
+  .progress { height: 8px; background: var(--muted); border-radius: 99px; overflow: hidden }
+  .progress > div { height: 100%; background: var(--primary); border-radius: 99px; transition: width .4s }
+  .steps { display: flex; flex-direction: column; gap: 14px; list-style: none; padding: 0; margin: 0 }
+  .steps li { display: grid; grid-template-columns: 24px 1fr auto; gap: 10px; align-items: start; font-size: 14px }
+  .dot { width: 20px; height: 20px; border-radius: 99px; border: 2px solid var(--border); display: grid; place-items: center; font-size: 11px; margin-top: 1px }
+  .dot.done { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground) }
+  .dot.now { border-color: var(--primary) }
+
+  /* review */
+  .review { display: grid; grid-template-columns: 340px 1fr; gap: 20px; align-items: start }
+  .player { position: sticky; top: 56px; display: flex; flex-direction: column; gap: 10px }
+  .video { aspect-ratio: 16/9; border-radius: var(--radius); position: relative; overflow: hidden; display: grid; place-items: center }
+  .video-cap { position: absolute; left: 8px; bottom: 8px; background: oklch(0 0 0 / 70%); color: #fff; font-size: 12px;
+               padding: 3px 8px; border-radius: 4px; font-family: var(--mono) }
+  .video-play { width: 48px; height: 34px; border-radius: 8px; background: oklch(0.577 0.245 27.325); display: grid; place-items: center }
+  .video-play::after { content: ""; border-left: 12px solid #fff; border-top: 8px solid transparent; border-bottom: 8px solid transparent; margin-left: 3px }
+  .item { border: 1px solid var(--border); border-radius: calc(var(--radius) * 1.4); padding: 16px; display: flex; flex-direction: column; gap: 12px; background: var(--card) }
+  .item.resolved { background: var(--muted) }
+  .item-head { display: flex; justify-content: space-between; gap: 8px; align-items: start; flex-wrap: wrap }
+  .reads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+  .read { border: 1px dashed var(--border); border-radius: var(--radius); padding: 8px 10px; font-size: 14px }
+  .read span { display: block; color: var(--muted-foreground); font-size: 12px }
+  .choices { display: flex; flex-direction: column; gap: 6px }
+  .choice { display: flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; padding: 6px 8px; border-radius: var(--radius); border: 1px solid transparent }
+  .choice:hover { background: var(--accent) }
+  .choice input[type=radio] { accent-color: var(--primary); width: 16px; height: 16px; margin: 0 }
+  .choice .input { height: 30px; max-width: 160px; margin-left: 4px }
+  .quote { font-size: 13px; color: var(--muted-foreground); border-left: 3px solid var(--border); padding-left: 10px }
+  .sticky-foot { position: sticky; bottom: 0; background: var(--background); padding: 12px 0; border-top: 1px solid var(--border);
+                 display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap }
+
+  /* document */
+  .tabs { display: inline-flex; background: var(--muted); padding: 3px; border-radius: var(--radius); gap: 2px }
+  .tabs button { border: 0; background: transparent; font: inherit; font-size: 13px; padding: 5px 12px; border-radius: calc(var(--radius) * .8); cursor: pointer; color: var(--muted-foreground) }
+  .tabs button[aria-selected="true"] { background: var(--background); color: var(--foreground); box-shadow: 0 1px 2px oklch(0 0 0 / 8%) }
+  .doc { border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 24px; max-height: 560px; overflow: auto; font-size: 14px; line-height: 1.65 }
+  .doc h1 { font-size: 20px; margin-bottom: 8px }
+  .doc h2 { font-size: 16px; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border) }
+  .doc h3 { font-size: 14px; margin: 14px 0 6px }
+  .doc table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 6px 0 }
+  .doc th, .doc td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top }
+  .doc th { background: var(--muted); font-weight: 600 }
+  .doc pre, .raw { font-family: var(--mono); font-size: 12.5px; background: var(--muted); border-radius: var(--radius); padding: 10px 12px; overflow-x: auto; white-space: pre; margin: 6px 0 }
+  .raw { white-space: pre-wrap; max-height: 560px; overflow: auto; margin: 0; border: 1px solid var(--border); padding: 16px }
+  .doc ul { margin: 4px 0; padding-left: 20px }
+  .meta { font-size: 12.5px; color: var(--muted-foreground) }
+  .ts { font-family: var(--mono); font-size: 12px; color: var(--muted-foreground); white-space: nowrap }
+  .flag { color: var(--destructive); font-weight: 600 }
+  .none { color: var(--muted-foreground); font-style: italic }
+  .path { font-family: var(--mono); font-size: 12.5px; background: var(--muted); padding: 8px 10px; border-radius: var(--radius); word-break: break-all }
+  .request { font-size: 14px; background: var(--muted); padding: 12px 14px; border-radius: var(--radius); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere }
+  .doc th:last-child { white-space: nowrap; width: 1% }
+  .side { display: flex; flex-direction: column; gap: 16px }
+  .doc-grid { display: grid; grid-template-columns: 1fr 300px; gap: 20px; align-items: start }
+  .doc-grid > *, .review > * { min-width: 0 }
+  .doc table { display: block; overflow-x: auto }
+  .doc table tbody { display: table; width: 100% }
+
+  .sh-vp-390 .review, .sh-vp-390 .doc-grid { grid-template-columns: 1fr }
+  .sh-vp-390 .player { position: static }
+  .sh-vp-390 .reads { grid-template-columns: 1fr }
+  .sh-vp-390 .doc { padding: 14px; max-height: none }
+  .sh-vp-768 .doc-grid { grid-template-columns: 1fr }
+  .sh-vp-768 .review { grid-template-columns: 280px 1fr }
+  @media (max-width: 760px) {
+    .review, .doc-grid { grid-template-columns: 1fr }
+    .player { position: static }
+  }
+</style>
+
+<header class="sh-bar">
+  <b>proto</b>
+  <label class="sh-control"><span class="sh-control-label">screen</span><select id="sh-screen"></select></label>
+  <span class="sh-spacer"></span>
+  <label class="sh-control"><span class="sh-control-label">state</span><select id="sh-state"></select></label>
+  <button id="sh-vp">vp: full (m)</button>
+  <div class="sh-theme" id="sh-theme" role="group" aria-label="theme (t)" hidden>
+    <button data-theme="light">light</button><button data-theme="dark">dark</button>
+  </div>
+</header>
+
+<main class="sh-stage">
+
+  <!-- ───────── 1. 영상 넣기 ───────── -->
+  <section data-screen="start" data-title="영상 넣기" data-states="링크 오류">
+    <div class="app">
+      <div class="app-head"><div class="brand">UtubetoMD<small>투자 전략 영상 → 백테스트용 문서</small></div></div>
+      <div class="card" data-component="Card" style="max-width:620px">
+        <div class="card-head">
+          <h1>전략 영상 링크를 넣으세요</h1>
+          <p class="muted">영상을 두 번 따로 읽고 서로 다른 곳만 확인을 요청합니다. 공개 영상만 됩니다.</p>
+        </div>
+        <form class="stack" data-component="Field" onsubmit="event.preventDefault(); startConvert()">
+          <div class="field">
+            <label for="url">유튜브 링크</label>
+            <input id="url" class="input" data-component="Input" value="https://youtu.be/FTeWElC_TN4" autocomplete="off">
+            <div class="field-error" data-when="링크 오류">유튜브 영상 링크가 아닙니다. 재생목록·채널 링크는 받지 않습니다.</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-lg" data-component="Button" type="submit">변환 시작</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────── 2. 읽는 중 ───────── -->
+  <section data-screen="reading" data-title="읽는 중" data-states="한도 초과">
+    <div class="app" style="max-width:620px">
+      <div class="app-head"><div class="brand">UtubetoMD<small>투자 전략 영상 → 백테스트용 문서</small></div></div>
+      <div class="card" data-component="Card">
+        <div class="card-head">
+          <span class="muted">16:12 · 할 수 있다! 알고 투자</span>
+          <h2>코인이 바닥인 이유 3가지, 상승장은 3년, 돈 버는 법 3가지!</h2>
+        </div>
+        <div class="progress" data-component="Progress"><div id="prog" style="width:62%"></div></div>
+        <ol class="steps">
+          <li><span class="dot done" id="d1">✓</span><span>1차 읽기 — 말과 화면(표·발표 자료·수식)</span><span class="muted" id="s1">완료 · 1분 48초</span></li>
+          <li><span class="dot now" id="d2"></span><span>2차 읽기 — 1차와 따로 다시 읽기</span><span class="muted" id="s2">진행 중</span></li>
+          <li><span class="dot" id="d3"></span><span>두 결과 비교 — 숫자·수식·조건</span><span class="muted" id="s3">대기</span></li>
+        </ol>
+        <div data-when="한도 초과" class="alert alert-destructive" data-component="Alert">
+          <div class="alert-title">오늘 무료 분량을 다 썼습니다</div>
+          <div class="alert-desc">2차 읽기를 마치지 못했습니다. 1차 결과는 보관했고, 내일 같은 링크로 다시 시작하면 2차 읽기부터 이어서 합니다.</div>
+        </div>
+        <div class="row" data-when="Default" id="readingActions">
+          <button class="btn btn-outline" data-component="Button" onclick="prototypeShell.showScreen('start')">중지</button>
+        </div>
+        <div class="row" data-when="한도 초과">
+          <button class="btn btn-outline" data-component="Button" onclick="prototypeShell.showScreen('start')">처음으로</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────── 3. 확인 필요 ───────── -->
+  <section data-screen="review" data-title="확인 필요" data-states="확인할 곳 없음">
+    <div class="app">
+      <div class="app-head">
+        <div class="brand">UtubetoMD<small>투자 전략 영상 → 백테스트용 문서</small></div>
+      </div>
+      <div class="card-head">
+        <h1>확인할 곳 <span id="leftCount">3</span>곳</h1>
+        <p class="muted" data-when="Default">두 번 읽은 결과가 다르거나 영상이 모호하게 말한 곳입니다. 시점을 눌러 영상을 보고 골라 주세요. 나머지 숫자 41곳은 두 번 모두 같았습니다.</p>
+      </div>
+
+      <div data-when="확인할 곳 없음" class="stack" style="max-width:620px">
+        <div class="alert" data-component="Alert">
+          <div class="alert-title">두 번 읽은 결과가 모두 같았습니다</div>
+          <div class="alert-desc">숫자 44곳과 수식 3개가 일치했고, 영상이 모호하게 말한 곳도 없었습니다. 숫자마다 영상 시점이 붙어 있으니 문서에서 언제든 대조할 수 있습니다.</div>
+        </div>
+        <div><button class="btn btn-lg" data-component="Button" onclick="prototypeShell.showScreen('document')">문서 보기</button></div>
+      </div>
+
+      <div class="review" data-when="Default">
+        <div class="player">
+          <div class="video wf-pic" data-component="new:YouTubeEmbed" aria-label="유튜브 공식 플레이어">
+            <div class="video-play"></div>
+            <span class="video-cap" id="vcap">10:31부터 재생</span>
+          </div>
+          <p class="meta">유튜브 공식 플레이어로 해당 시점부터 재생합니다.</p>
+        </div>
+
+        <div class="stack" id="items">
+          <!-- item 1: two reads differ -->
+          <div class="item" data-component="Card" data-item>
+            <div class="item-head">
+              <div class="stack" style="gap:4px">
+                <span class="row"><span class="badge badge-warn" data-component="Badge">두 번 읽기가 다름</span><span class="badge" data-component="Badge">말</span></span>
+                <h3>전략 1 알트코인 듀얼 모멘텀 — 수익률을 보는 기간</h3>
+              </div>
+              <button class="btn btn-outline btn-sm" data-component="Button" onclick="seek('10:31')">▶ 10:31</button>
+            </div>
+            <div class="reads">
+              <div class="read"><span>1차 읽기</span>최근 14일</div>
+              <div class="read"><span>2차 읽기</span>최근 40일</div>
+            </div>
+            <div class="choices" data-component="RadioGroup">
+              <label class="choice"><input type="radio" name="i1"> 14일이 맞음</label>
+              <label class="choice"><input type="radio" name="i1"> 40일이 맞음</label>
+              <label class="choice"><input type="radio" name="i1" data-fix> 직접 고치기 <input class="input" placeholder="예: 21일" data-component="Input" onfocus="this.previousElementSibling.checked=true;update()"></label>
+              <label class="choice"><input type="radio" name="i1"> 모호한 채로 남기기</label>
+            </div>
+          </div>
+
+          <!-- item 2: ambiguous in video -->
+          <div class="item" data-component="Card" data-item>
+            <div class="item-head">
+              <div class="stack" style="gap:4px">
+                <span class="row"><span class="badge badge-warn" data-component="Badge">영상이 모호함</span><span class="badge" data-component="Badge">말</span></span>
+                <h3>전략 1 주장 성과 — MDD 73%의 조건</h3>
+              </div>
+              <button class="btn btn-outline btn-sm" data-component="Button" onclick="seek('11:02')">▶ 11:02</button>
+            </div>
+            <p class="quote">"업그레이드하면 연복리 98%, MDD는 73%… 근데 비트코인 120일선 위에서만 보유하면 MDD가 훨씬 낮아지죠."</p>
+            <p class="muted">73%가 비트코인 120일선 필터를 켠 값인지 끈 값인지 영상에서 분명하지 않습니다.</p>
+            <div class="choices" data-component="RadioGroup">
+              <label class="choice"><input type="radio" name="i2"> 필터를 끈 값</label>
+              <label class="choice"><input type="radio" name="i2"> 필터를 켠 값</label>
+              <label class="choice"><input type="radio" name="i2"> 모호한 채로 남기기</label>
+            </div>
+          </div>
+
+          <!-- item 3: screen read differs -->
+          <div class="item" data-component="Card" data-item>
+            <div class="item-head">
+              <div class="stack" style="gap:4px">
+                <span class="row"><span class="badge badge-warn" data-component="Badge">두 번 읽기가 다름</span><span class="badge" data-component="Badge">화면 표</span></span>
+                <h3>전략 2 중장기 트레이딩 — 알트코인 이동평균 기간</h3>
+              </div>
+              <button class="btn btn-outline btn-sm" data-component="Button" onclick="seek('09:12')">▶ 09:12</button>
+            </div>
+            <div class="reads">
+              <div class="read"><span>1차 읽기</span>50일 이동평균</div>
+              <div class="read"><span>2차 읽기</span>150일 이동평균</div>
+            </div>
+            <div class="choices" data-component="RadioGroup">
+              <label class="choice"><input type="radio" name="i3"> 50일이 맞음</label>
+              <label class="choice"><input type="radio" name="i3"> 150일이 맞음</label>
+              <label class="choice"><input type="radio" name="i3" data-fix> 직접 고치기 <input class="input" placeholder="예: 60일" data-component="Input" onfocus="this.previousElementSibling.checked=true;update()"></label>
+              <label class="choice"><input type="radio" name="i3"> 모호한 채로 남기기</label>
+            </div>
+          </div>
+
+          <div class="sticky-foot">
+            <span class="muted" id="footNote">3곳을 모두 고르면 문서를 만듭니다.</span>
+            <button class="btn btn-lg" id="finishBtn" data-component="Button" disabled onclick="prototypeShell.showScreen('document')">문서 만들기</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────── 4. 완성 문서 ───────── -->
+  <section data-screen="document" data-title="완성 문서">
+    <div class="app">
+      <div class="app-head">
+        <div class="brand">UtubetoMD<small>투자 전략 영상 → 백테스트용 문서</small></div>
+        <button class="btn btn-outline btn-sm" data-component="Button" onclick="prototypeShell.showScreen('start')">새 영상</button>
+      </div>
+      <div class="card-head">
+        <h1>문서가 저장됐습니다</h1>
+        <p class="muted">확인 3곳 반영 · 모호 1곳 · 영상에 없음 4곳</p>
+      </div>
+
+      <div class="doc-grid">
+        <div class="stack">
+          <div class="tabs" role="tablist" data-component="Tabs">
+            <button role="tab" aria-selected="true" onclick="docTab(this,'view')">미리보기</button>
+            <button role="tab" aria-selected="false" onclick="docTab(this,'raw')">MD 원문</button>
+          </div>
+
+          <article class="doc" id="docView">
+            <p class="meta">원본 https://youtu.be/FTeWElC_TN4 · 할 수 있다! 알고 투자 · 16:12 · 2026-12-15 변환 · 두 번 읽기 비교 · 사장 확인 3곳</p>
+            <h1>코인이 바닥인 이유 3가지, 상승장은 3년, 돈 버는 법 3가지!</h1>
+            <p>이 문서는 영상의 전략 규칙과 수식만 옮겼습니다. 성과 수치는 출연자 주장이며 검증하지 않았습니다.</p>
+
+            <h2>전략 1. 알트코인 듀얼 모멘텀 (업그레이드판)</h2>
+            <table>
+              <tr><th>항목</th><th>규칙</th><th>영상 시점</th></tr>
+              <tr><td>투자 대상</td><td>시가총액 상위 20 알트코인 + 비트코인</td><td class="ts">[10:14]</td></tr>
+              <tr><td>시장 필터</td><td>비트코인 종가가 120일 이동평균 위일 때만 운용, 아래면 전부 현금</td><td class="ts">[10:20]</td></tr>
+              <tr><td>순위 기준</td><td>최근 14일 수익률 <span class="badge" style="height:18px;font-size:11px">사장 확인</span></td><td class="ts">[10:31]</td></tr>
+              <tr><td>보유 종목 수</td><td>상위 3개</td><td class="ts">[10:33]</td></tr>
+              <tr><td>보유 기간</td><td>3일, 끝나면 다시 고름</td><td class="ts">[10:35]</td></tr>
+              <tr><td>종목별 비중</td><td class="none">영상에 없음</td><td></td></tr>
+              <tr><td>거래 비용</td><td class="none">영상에 없음</td><td></td></tr>
+              <tr><td>백테스트 기간</td><td class="none">영상에 없음</td><td></td></tr>
+            </table>
+            <h3>수식</h3>
+<pre>r14(i, t) = P(i, t) / P(i, t − 14) − 1                     [10:31]
+진입 조건: P(BTC, t) > SMA120(BTC, t)                      [10:20]
+보유 = r14 상위 3개 (후보: 상위 20 알트 + BTC)              [10:33]</pre>
+            <h3>출연자 주장 성과</h3>
+            <ul>
+              <li>원판(7일 보고 7일 보유) 연복리 41% <span class="ts">[09:58]</span></li>
+              <li>업그레이드판 연복리 98% <span class="ts">[10:48]</span></li>
+              <li>MDD 73% <span class="ts">[11:02]</span> — <span class="flag">모호: 비트코인 120일선 필터를 켠 값인지 불분명</span></li>
+            </ul>
+
+            <h2>전략 2. 중장기 트레이딩 (이동평균 필터)</h2>
+            <table>
+              <tr><th>항목</th><th>규칙</th><th>영상 시점</th></tr>
+              <tr><td>비트코인</td><td>비트코인 종가가 120일 이동평균 위일 때만 보유</td><td class="ts">[08:48]</td></tr>
+              <tr><td>알트코인</td><td>비트코인 120일선 위 <b>그리고</b> 각 코인 종가가 자기 50일 이동평균 위일 때만 보유 <span class="badge" style="height:18px;font-size:11px">사장 확인</span></td><td class="ts">[09:12]</td></tr>
+              <tr><td>매도</td><td>둘 중 하나라도 깨지면 현금</td><td class="ts">[09:20]</td></tr>
+              <tr><td>대상·비중</td><td class="none">영상에 없음</td><td></td></tr>
+            </table>
+            <h3>출연자 주장 성과</h3>
+            <ul><li>2020~2026 알트 시총 상위 20 보유: 연복리 24%, MDD 83% <span class="ts">[09:01]</span> (비교 기준)</li></ul>
+
+            <h2>확인 기록</h2>
+            <ul>
+              <li><span class="ts">[10:31]</span> 1차 14일 · 2차 40일 → 사장 확인 14일</li>
+              <li><span class="ts">[11:02]</span> MDD 73%의 조건 → 모호한 채로 남김</li>
+              <li><span class="ts">[09:12]</span> 1차 50일 · 2차 150일 → 사장 확인 50일</li>
+            </ul>
+          </article>
+
+<pre class="raw" id="docRaw" hidden>---
+title: "코인이 바닥인 이유 3가지, 상승장은 3년, 돈 버는 법 3가지!"
+source_url: https://youtu.be/FTeWElC_TN4
+video_id: FTeWElC_TN4
+channel: 할 수 있다! 알고 투자
+duration: "16:12"
+converted: 2026-12-15
+method: 두 번 읽기 비교
+owner_checked: 3
+ambiguous: 1
+not_in_video: 4
+---
+
+# 코인이 바닥인 이유 3가지, 상승장은 3년, 돈 버는 법 3가지!
+
+이 문서는 영상의 전략 규칙과 수식만 옮겼습니다. 성과 수치는 출연자 주장이며 검증하지 않았습니다.
+
+## 전략 1. 알트코인 듀얼 모멘텀 (업그레이드판)
+
+| 항목 | 규칙 | 영상 시점 |
+|---|---|---|
+| 투자 대상 | 시가총액 상위 20 알트코인 + 비트코인 | [10:14] |
+| 시장 필터 | 비트코인 종가가 120일 이동평균 위일 때만 운용, 아래면 전부 현금 | [10:20] |
+| 순위 기준 | 최근 14일 수익률 (사장 확인) | [10:31] |
+| 보유 종목 수 | 상위 3개 | [10:33] |
+| 보유 기간 | 3일, 끝나면 다시 고름 | [10:35] |
+| 종목별 비중 | 영상에 없음 | |
+| 거래 비용 | 영상에 없음 | |
+| 백테스트 기간 | 영상에 없음 | |
+
+### 수식
+
+```text
+r14(i, t) = P(i, t) / P(i, t − 14) − 1                     [10:31]
+진입 조건: P(BTC, t) > SMA120(BTC, t)                      [10:20]
+보유 = r14 상위 3개 (후보: 상위 20 알트 + BTC)              [10:33]
+```
+
+### 출연자 주장 성과
+
+- 원판(7일 보고 7일 보유) 연복리 41% [09:58]
+- 업그레이드판 연복리 98% [10:48]
+- MDD 73% [11:02] — ⚠ 모호: 비트코인 120일선 필터를 켠 값인지 불분명
+
+## 전략 2. 중장기 트레이딩 (이동평균 필터)
+...</pre>
+        </div>
+
+        <aside class="side">
+          <div class="card" data-component="Card">
+            <div class="card-head"><h3>저장 위치</h3></div>
+            <div class="path">C:\Users\justs\Dev\UtubetoMD\output\FTeWElC_TN4_코인이-바닥인-이유-3가지.md</div>
+            <div class="row">
+              <button class="btn btn-outline btn-sm" data-component="Button" onclick="flash(this,'복사됨')">경로 복사</button>
+              <button class="btn btn-outline btn-sm" data-component="Button">폴더 열기</button>
+            </div>
+          </div>
+          <div class="card" data-component="Card">
+            <div class="card-head">
+              <h3>S_Info에 보낼 요청</h3>
+              <p class="muted">S_Info의 Claude에 그대로 붙여 넣으세요.</p>
+            </div>
+            <div class="request">아래 전략 문서를 읽고, S_Info의 원자료로 문서에 있는 전략 2개를 백테스트해 줘. 문서에 "영상에 없음"이나 "모호"로 적힌 조건은 임의로 정하지 말고 먼저 나에게 물어봐. 결과는 영상의 주장 성과와 나란히 보여 줘.
+문서: C:\Users\justs\Dev\UtubetoMD\output\FTeWElC_TN4_코인이-바닥인-이유-3가지.md</div>
+            <button class="btn" data-component="Button" onclick="flash(this,'복사됨 ✓')">요청 복사</button>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  const stage = document.querySelector('.sh-stage');
+  const screens = [...stage.querySelectorAll('[data-screen]')];
+  const screenSelect = document.getElementById('sh-screen');
+  const stateSelect = document.getElementById('sh-state');
+  const vpBtn = document.getElementById('sh-vp');
+  const themeCtl = document.getElementById('sh-theme');
+  const themeBtns = [...themeCtl.querySelectorAll('button')];
+  let current = null;
+  let currentStates = [];
+
+  screens.forEach(s => {
+    const option = document.createElement('option');
+    option.textContent = s.dataset.title || s.dataset.screen;
+    option.value = s.dataset.screen;
+    screenSelect.append(option);
+  });
+  screenSelect.onchange = () => show(screenSelect.value);
+
+  function show(slug) {
+    current = screens.find(s => s.dataset.screen === slug) || screens[0];
+    screens.forEach(s => s.hidden = s !== current);
+    screenSelect.value = current.dataset.screen;
+    history.replaceState(null, '', '#' + current.dataset.screen);
+    buildStates();
+    onEnter(current.dataset.screen);
+  }
+
+  function buildStates() {
+    const declared = (current.dataset.states || '').split(',').map(x => x.trim()).filter(Boolean);
+    currentStates = ['Default', ...declared.filter(name => name !== 'Default')];
+    stateSelect.innerHTML = '';
+    currentStates.forEach(name => {
+      const option = document.createElement('option');
+      option.textContent = name;
+      option.value = name;
+      stateSelect.append(option);
+    });
+    applyState('Default');
+  }
+
+  function applyState(name) {
+    const active = currentStates.includes(name) ? name : 'Default';
+    current.querySelectorAll('[data-when]').forEach(el => {
+      el.hidden = !el.dataset.when.split(',').map(x => x.trim()).includes(active);
+    });
+    stateSelect.value = active;
+    onState(current.dataset.screen, active);
+  }
+  stateSelect.onchange = () => applyState(stateSelect.value);
+
+  window.prototypeShell = {
+    showScreen: show,
+    setState: applyState,
+    getScreen: () => current?.dataset.screen,
+    getState: () => stateSelect.value
+  };
+
+  const VPS = ['full', '390', '768'];
+  let vp = VPS.find(v => document.body.classList.contains('sh-vp-' + v)) || 'full';
+  function applyVp() {
+    VPS.forEach(v => document.body.classList.toggle('sh-vp-' + v, v === vp && v !== 'full'));
+    vpBtn.textContent = 'vp: ' + vp + ' (m)';
+    vpBtn.classList.toggle('on', vp !== 'full');
+  }
+  vpBtn.onclick = () => { vp = VPS[(VPS.indexOf(vp) + 1) % VPS.length]; applyVp(); };
+  applyVp();
+
+  const hasDark = [...document.styleSheets].some(sheet => {
+    try {
+      return [...sheet.cssRules].some(rule => (rule.selectorText || '')
+        .split(',').some(part => /\.sh-theme-dark$/.test(part.trim())));
+    } catch { return false }
+  });
+  let dark = false;
+  function applyTheme() {
+    document.documentElement.classList.toggle('sh-theme-dark', dark);
+    document.body.classList.toggle('sh-theme-dark', dark);
+    themeBtns.forEach(b => b.classList.toggle('on', (b.dataset.theme === 'dark') === dark));
+  }
+  themeCtl.hidden = !hasDark;
+  themeBtns.forEach(b => b.onclick = () => { dark = b.dataset.theme === 'dark'; applyTheme(); });
+  applyTheme();
+
+  addEventListener('keydown', e => {
+    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+    const i = screens.indexOf(current);
+    if (e.key === 'ArrowRight') show(screens[(i + 1) % screens.length].dataset.screen);
+    if (e.key === 'ArrowLeft') show(screens[(i - 1 + screens.length) % screens.length].dataset.screen);
+    if (e.key === 'm') vpBtn.click();
+    if (e.key === 't' && !themeCtl.hidden) { dark = !dark; applyTheme(); }
+  });
+
+  addEventListener('hashchange', () => show(location.hash.slice(1)));
+
+  /* ── product interactions ── */
+  let timer = null;
+  let typedInvalid = false;
+  function startConvert() {
+    const v = document.getElementById('url').value.trim();
+    const ok = /(youtu\.be\/|v=|\/shorts\/)[A-Za-z0-9_-]{11}/.test(v);
+    const urlEl = document.getElementById('url');
+    if (!ok) { typedInvalid = true; prototypeShell.setState('링크 오류'); typedInvalid = false; return; }
+    urlEl.removeAttribute('aria-invalid');
+    prototypeShell.setState('Default');
+    show('reading');
+  }
+  function onState(screen, state) {
+    if (screen === 'start') {
+      const urlEl = document.getElementById('url');
+      if (state === '링크 오류') { if (!typedInvalid) urlEl.value = 'https://www.youtube.com/playlist?list=PL8x1k'; urlEl.setAttribute('aria-invalid', 'true'); }
+      else { if (urlEl.getAttribute('aria-invalid')) urlEl.value = 'https://youtu.be/FTeWElC_TN4'; urlEl.removeAttribute('aria-invalid'); }
+    }
+    if (screen === 'reading') {
+      clearTimeout(timer);
+      setStep(1); document.getElementById('prog').style.width = '62%';
+      if (state === '한도 초과') { document.getElementById('s2').textContent = '멈춤'; return; }
+      timer = setTimeout(() => { setStep(2); document.getElementById('prog').style.width = '92%';
+        timer = setTimeout(() => { setStep(3); document.getElementById('prog').style.width = '100%';
+          timer = setTimeout(() => { if (prototypeShell.getScreen() === 'reading') show('review'); }, 900); }, 1100); }, 1400);
+    }
+    if (screen === 'review') { document.getElementById('leftCount').textContent = state === '확인할 곳 없음' ? '0' : '3'; if (state === 'Default') update(); }
+  }
+  function setStep(n) {
+    const d = [1,2,3].map(i => document.getElementById('d'+i));
+    const s = [1,2,3].map(i => document.getElementById('s'+i));
+    const labels = ['완료 · 1분 48초', '완료 · 1분 52초', '완료 · 두 결과 다름 2곳, 모호 1곳'];
+    d.forEach((el, i) => { el.className = 'dot' + (i < n - 1 || n === 3 && i === 2 ? ' done' : i === n - 1 ? ' now' : ''); el.textContent = el.className.includes('done') ? '✓' : ''; });
+    s.forEach((el, i) => { el.textContent = (i < n - 1 || (n === 3 && i === 2)) ? labels[i] : i === n - 1 ? '진행 중' : '대기'; });
+  }
+  function onEnter(screen) { if (screen !== 'reading') clearTimeout(timer); }
+  function seek(t) { document.getElementById('vcap').textContent = t + '부터 재생'; }
+  function update() {
+    const items = [...document.querySelectorAll('[data-item]')];
+    let done = 0;
+    items.forEach(it => {
+      const checked = it.querySelector('input[type=radio]:checked');
+      const fix = checked && checked.hasAttribute('data-fix');
+      const filled = checked && (!fix || checked.parentElement.querySelector('.input').value.trim());
+      it.classList.toggle('resolved', !!filled);
+      if (filled) done++;
+    });
+    const left = items.length - done;
+    document.getElementById('leftCount').textContent = left;
+    document.getElementById('finishBtn').disabled = left > 0;
+    document.getElementById('footNote').textContent = left > 0 ? `${left}곳 남았습니다. 모두 고르면 문서를 만듭니다.` : '모두 골랐습니다.';
+  }
+  document.getElementById('items').addEventListener('change', update);
+  document.getElementById('items').addEventListener('input', update);
+  function docTab(btn, which) {
+    btn.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b === btn));
+    document.getElementById('docView').hidden = which !== 'view';
+    document.getElementById('docRaw').hidden = which !== 'raw';
+  }
+  function flash(btn, text) { const o = btn.textContent; btn.textContent = text; setTimeout(() => btn.textContent = o, 1200); }
+
+  show(location.hash.slice(1));
+</script>
