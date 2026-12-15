@@ -20,6 +20,12 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - 새로 설치할 때는 `skills add`에 `--copy`를 붙인다. 붙이지 않으면 symlink로 설치된다. `skills-lock.json`에 `installMode: copy`가 남아 있으면 `skills update`와 `skills install`도 복사로 설치한다.
 - `update-project-skills` 등 스킬 본문이 `.claude/skills/<name>`을 symlink로 가정하거나 검증하더라도 이 방식이 우선한다.
 
+# Gemini API 최신 문서 (add-stack-context 관리)
+
+- Gemini API(공식 SDK `@google/genai`)를 쓰거나 고치는 작업을 시작할 때는 먼저 `gemini-api-dev` 스킬을 읽는다. 공식 출처는 `google-gemini/gemini-skills`이고, `npx skills update`로 갱신한다.
+- 모델 이름, 요금, 한도, 유튜브 링크 입력 조건은 자주 바뀐다. 작업할 때마다 공식 문서 목록 <https://aistudio.google.com/llms.txt>에서 관련 쪽(영상 이해, 요금, 구조화 출력 등)을 새로 읽는다. 저장소에 복사본을 두지 않는다.
+- 읽은 내용은 `package.json`과 `bun.lock`에 설치된 `@google/genai` 버전과 맞춰 본다. 스킬이나 문서가 설치 버전과 다르면 설치 버전 기준으로 판단하고, 그 차이를 보고한다.
+
 # 브라우저 검증
 
 - 실행 중인 앱의 런타임 검증은 `next-dev-loop` 스킬(`/_next/mcp` + `agent-browser`)로 한다. 브라우저 확인을 요구하는 다른 스킬(`implement`, `build-prototype` 등)도 같은 도구를 쓴다.
