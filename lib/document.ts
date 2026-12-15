@@ -1,0 +1,122 @@
+import { NOT_IN_VIDEO, type DocEntry, type DocStrategy, type DocumentMeta, type Resolved } from "@/lib/types";
+
+const TIME = /^(\d{1,2}):([0-5]\d)$/;
+
+/** "[00:10:31]", "1:02:03" 같은 표기를 "mm:ss"로 맞춘다. 모르는 표기는 그대로 둔다. */
+export function normalizeTime(value: string): string {
+  const match = value.match(/^\s*\[?\s*(?:(\d{1,2}):)?(\d{1,3}):(\d{2})/);
+  if (!match) return value.trim();
+  const [, hours, minutes, seconds] = match;
+  const total = Number(hours ?? 0) * 60 + Number(minutes);
+  return `${String(total).padStart(2, "0")}:${seconds}`;
+}
+
+export function timeToSeconds(time: string): number | null {
+  const match = time.match(TIME);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+/** 시점이 mm:ss이고 영상 안인지 */
+export function isTimeInVideo(time: string, durationSeconds: number | undefined): boolean {
+  // 길이는 토큰 수로 가늠한 값이라 5%와 5초의 여유를 둔다. 길이를 모르면 60분까지 본다.
+  const limit = durationSeconds ? durationSeconds * 1.05 + 5 : 3600;
+  const seconds = timeToSeconds(time);
+  return seconds !== null && seconds <= limit;
+}
+
+/** 영상에서 온 모든 값에 영상 안의 시점이 있어야 저장한다. */
+function assertTimes(resolved: Resolved, durationSeconds: number | undefined) {
+  for (const strategy of resolved.strategies) {
+    for (const item of [...strategy.rules, ...strategy.extras, ...strategy.formulas, ...strategy.claims]) {
+      if (item.value === NOT_IN_VIDEO) continue;
+      if (!isTimeInVideo(item.time, durationSeconds)) {
+        throw new Error(
+          `영상 시점이 없거나 잘못된 값이 있어 저장하지 않았습니다: ${strategy.name} ${item.label} "${item.value}" (${item.time || "시점 없음"})`,
+        );
+      }
+    }
+  }
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const cell = (text: string) => oneLine(text).replaceAll("|", "\\|");
+const yaml = (text: string) => `"${oneLine(text).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+
+function marked(item: DocEntry, text: (value: string) => string = oneLine): string {
+  const value = text(item.value);
+  if (item.mark === "confirmed") return `${value} (사장 확인)`;
+  if (item.mark === "ambiguous") return `${value} — ⚠ 모호${item.note ? `: ${text(item.note)}` : ""}`;
+  return value;
+}
+
+const stamp = (item: DocEntry) => (item.value === NOT_IN_VIDEO ? "" : `[${item.time}]`);
+
+function strategySection(strategy: DocStrategy, index: number): string {
+  const rows = [...strategy.rules, ...strategy.extras].map((item) => {
+    const time = stamp(item);
+    return `| ${cell(item.label)} | ${marked(item, cell)} |${time ? ` ${time} |` : " |"}`;
+  });
+  const parts = [
+    `## 전략 ${index + 1}. ${oneLine(strategy.name)}`,
+    ["| 항목 | 규칙 | 영상 시점 |", "|---|---|---|", ...rows].join("\n"),
+  ];
+  if (strategy.formulas.length > 0) {
+    const lines = strategy.formulas.map(
+      (item) => `${marked(item, (value) => oneLine(value).replaceAll("```", "'''"))}    ${stamp(item)}`,
+    );
+    parts.push("### 수식", ["```text", ...lines, "```"].join("\n"));
+  }
+  if (strategy.claims.length > 0) {
+    const lines = strategy.claims.map((item) => {
+      // 모호 표시는 시점 뒤에 붙인다.
+      const [value, warning] = marked(item).split(" — ⚠ ");
+      return `- ${oneLine(item.label)}: ${value} ${stamp(item)}${warning ? ` — ⚠ ${warning}` : ""}`.replace(/ +$/, "");
+    });
+    parts.push("### 출연자 주장 성과", "출연자 주장이며 검증하지 않음.", lines.join("\n"));
+  }
+  return parts.join("\n\n");
+}
+
+export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
+  assertTimes(resolved, meta.durationSeconds);
+  const front = [
+    "---",
+    `title: ${yaml(resolved.title)}`,
+    `source_url: https://youtu.be/${meta.videoId}`,
+    `video_id: ${meta.videoId}`,
+    ...(resolved.channel ? [`channel: ${yaml(resolved.channel)}`] : []),
+    ...(meta.durationSeconds ? [`duration: "약 ${Math.max(1, Math.round(meta.durationSeconds / 60))}분"`] : []),
+    `converted: ${meta.converted}`,
+    "method: 두 번 읽기 비교",
+    `owner_checked: ${resolved.counts.ownerChecked}`,
+    `ambiguous: ${resolved.counts.ambiguous}`,
+    `not_in_video: ${resolved.counts.notInVideo}`,
+    "---",
+  ].join("\n");
+
+  const records =
+    resolved.records.length > 0
+      ? resolved.records
+          .map((r) => `- [${r.time}] ${oneLine(r.where)}: ${oneLine(r.reads)} → ${oneLine(r.choice)}`)
+          .join("\n")
+      : "- 두 번 읽은 결과가 모두 같았고 영상이 모호하게 말한 곳도 없었습니다.";
+
+  return [
+    front,
+    `# ${oneLine(resolved.title)}`,
+    "이 문서는 영상의 전략 규칙과 수식만 옮겼습니다. 성과 수치는 출연자 주장이며 검증하지 않았습니다.",
+    ...resolved.strategies.map(strategySection),
+    "## 확인 기록",
+    records,
+  ]
+    .join("\n\n")
+    .concat("\n");
+}
+
+/** S_Info의 Claude에 붙여 넣는 백테스트 요청문 */
+export function requestText(documentPath: string, strategyCount: number): string {
+  return [
+    `아래 전략 문서를 읽고, S_Info의 원자료로 문서에 있는 전략 ${strategyCount}개를 백테스트해 줘. 문서에 "영상에 없음"이나 "모호"로 적힌 조건은 임의로 정하지 말고 먼저 나에게 물어봐. 결과는 영상의 주장 성과와 나란히 보여 줘.`,
+    `문서: ${documentPath}`,
+  ].join("\n");
+}
