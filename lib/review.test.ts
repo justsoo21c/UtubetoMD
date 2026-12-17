@@ -84,6 +84,98 @@ describe("확인 필요 고르기 (수용 기준 8)", () => {
     expect(draft.items[0].quote?.split("\n")).toHaveLength(3);
   });
 
+  describe("같은 화면의 같은 값이 다른 전략에서 모호할 때", () => {
+    const claim = (value: string, time: string, extra: Partial<Parameters<typeof entry>[2]> = {}) => ({
+      ...entry(value, time, extra),
+      label: "최대낙폭(MDD)",
+    });
+    const vague = {
+      ambiguity: { why: "73%가 기존 전략의 값인지 신규 전략의 값인지 불분명", interpretations: [] as string[] },
+    };
+    const two = (older: ReturnType<typeof claim>, newer: ReturnType<typeof claim>) =>
+      buildDraft(
+        reading(strategy({ name: "기존", claims: [older] }), strategy({ name: "신규", claims: [newer] })),
+        reading(strategy({ name: "기존", claims: [older] }), strategy({ name: "신규", claims: [newer] })),
+        aligned(
+          pairing({ first: 0, second: 0, claims: [{ first: 0, second: 0, same: true }] }),
+          pairing({ first: 1, second: 1, claims: [{ first: 0, second: 0, same: true }] }),
+        ),
+      );
+
+    test("모호하다고 표시되지 않은 쪽 값도 확인 카드가 된다", () => {
+      const draft = two(claim("73%", "12:15"), claim("73%", "12:15", vague));
+      expect(draft.items).toHaveLength(2);
+      expect(draft.items.map((item) => item.strategyName)).toEqual(
+        expect.arrayContaining([expect.stringContaining("기존"), expect.stringContaining("신규")]),
+      );
+      const older = draft.items.find((item) => item.strategyName.includes("기존"))!;
+      expect(older).toMatchObject({ reason: "ambiguous", first: "73%", second: "73%" });
+      expect(older.why).toContain("신규");
+      expect(older.why).toContain(vague.ambiguity.why);
+    });
+
+    test("두 읽기가 같은 값을 다른 이름으로 적어도, 모호함이 2차 읽기에만 있어도 확인 카드가 된다", () => {
+      const older = { ...entry("73%", "12:15"), label: "최대낙폭(MDD)" };
+      const newerFirst = { ...entry("73%", "12:15"), label: "최대낙폭(MDD)" };
+      const newerSecond = { ...entry("73%", "12:16", vague), label: "MDD" };
+      const draft = buildDraft(
+        reading(strategy({ name: "기존", claims: [older] }), strategy({ name: "신규", claims: [newerFirst] })),
+        reading(
+          strategy({ name: "기존", claims: [{ ...older, label: "MDD", time: "12:16" }] }),
+          strategy({ name: "신규", claims: [newerSecond] }),
+        ),
+        aligned(
+          pairing({ first: 0, second: 0, claims: [{ first: 0, second: 0, same: true }] }),
+          pairing({ first: 1, second: 1, claims: [{ first: 0, second: 0, same: true }] }),
+        ),
+      );
+      const names = draft.items.map((item) => item.strategyName);
+      expect(names).toHaveLength(2);
+      expect(names.some((name) => name.includes("기존"))).toBe(true);
+    });
+
+    test("카드 안내에는 다른 전략을 번호가 붙은 제목으로 부른다", () => {
+      const draft = two(claim("73%", "12:15"), claim("73%", "12:15", vague));
+      const older = draft.items.find((item) => item.strategyName.includes("기존"))!;
+      expect(older.why).toContain("전략 2 신규");
+    });
+
+    test("시점이 다르면 그대로 일치로 둔다", () => {
+      const draft = two(claim("73%", "05:00"), claim("73%", "12:15", vague));
+      expect(draft.items).toHaveLength(1);
+      expect(draft.items[0].strategyName).toContain("신규");
+    });
+
+    test("값이 다르면 그대로 일치로 둔다", () => {
+      const draft = two(claim("41%", "12:15"), claim("73%", "12:15", vague));
+      expect(draft.items).toHaveLength(1);
+    });
+
+    test("숫자가 없는 값은 같은 시점이어도 번지지 않는다", () => {
+      const draft = two(claim("코스피", "12:15"), claim("코스피", "12:15", vague));
+      expect(draft.items).toHaveLength(1);
+    });
+
+    test("같은 전략 안에서는 번지지 않는다", () => {
+      const first = { ...claim("73%", "12:15"), label: "최대낙폭(MDD)" };
+      const second = { ...claim("73%", "12:15", vague), label: "최대낙폭(MDD)" };
+      const same = strategy({ claims: [first, second] });
+      const draft = buildDraft(
+        reading(same),
+        reading(same),
+        aligned(
+          pairing({
+            claims: [
+              { first: 0, second: 0, same: true },
+              { first: 1, second: 1, same: true },
+            ],
+          }),
+        ),
+      );
+      expect(draft.items).toHaveLength(1);
+    });
+  });
+
   test("한 번 읽기에서만 찾은 전략은 그 조건마다 카드가 된다", () => {
     const draft = buildDraft(
       reading(strategy({ rules: { ranking: entry("14일"), holdings: entry("3개") } })),
