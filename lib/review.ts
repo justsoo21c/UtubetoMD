@@ -92,14 +92,28 @@ function complete<T extends { first: number | null; second: number | null }>(
 const present = <T extends Entry>(entry: T | undefined): T | undefined =>
   entry && entry.value.trim() && entry.value.trim() !== NOT_IN_VIDEO ? entry : undefined;
 
+/**
+ * 같은 화면 시점의 같은 숫자 값을 알아보는 열쇠. 숫자가 없거나 시점이 읽히지 않으면 없다.
+ * 항목 이름은 읽을 때마다 달라질 수 있어서("최대낙폭(MDD)" / "MDD") 열쇠에 넣지 않는다.
+ */
+function figureKey(value: string, time: string | undefined): string | null {
+  const seconds = time === undefined ? null : timeToSeconds(time);
+  if (seconds === null || !/\d/.test(value)) return null;
+  return `${normalize(value)}|${seconds}`;
+}
+
 const shortQuote = (quote: string | undefined) => quote?.split("\n").slice(0, 3).join("\n").slice(0, 200);
 
 export function buildDraft(first: Reading, second: Reading, alignment: Alignment): Draft {
   const items: ReviewItem[] = [];
   let agreedCount = 0;
 
+  /** 영상이 모호하다고 표시한 값들. 같은 화면의 같은 값이 다른 전략에도 있는지 찾는 데 쓴다. */
+  const vague: { key: string; group: number; strategyName: string; why: string }[] = [];
+
   function slot(
     strategyName: string,
+    group: number,
     section: Section,
     label: string,
     a: Entry | undefined,
@@ -109,7 +123,20 @@ export function buildDraft(first: Reading, second: Reading, alignment: Alignment
     const base = a ?? b;
     if (!base) return { kind: "none", label };
     const time = [a?.time, b?.time].find((t) => t && timeToSeconds(t) !== null) ?? base.time;
-    const ambiguity = a?.ambiguity ?? b?.ambiguity;
+    let ambiguity = a?.ambiguity ?? b?.ambiguity;
+
+    // 슬라이드 한 줄이 두 전략의 값으로 읽힐 수 있다. 한쪽이 모호하다고 표시됐으면 같은 값을 쓴 다른 전략도 함께 확인한다.
+    if (!ambiguity && a && b && same) {
+      // 두 읽기가 같은 화면을 1~2초 다르게 적을 수 있어서 두 시점 모두로 찾는다.
+      const keys = [a.time, b.time].map((t) => figureKey(base.value, t));
+      const other = vague.find((v) => keys.includes(v.key) && v.group !== group);
+      if (other) {
+        ambiguity = {
+          why: `같은 화면의 같은 값이 ${other.strategyName}에서 모호하다고 표시되어 함께 확인합니다. ${other.why}`,
+          interpretations: [],
+        };
+      }
+    }
 
     if (a && b && same && !ambiguity) {
       agreedCount += 1;
@@ -148,12 +175,33 @@ export function buildDraft(first: Reading, second: Reading, alignment: Alignment
     return { kind: "review", label, itemId: id };
   }
 
-  const strategies = complete(
+  const matches = complete(
     alignment.strategies,
     first.strategies.length,
     second.strategies.length,
     (f, s) => ({ first: f, second: s, rules: {}, extras: [], formulas: [], claims: [] }),
-  ).map((match, index): DraftStrategy => {
+  );
+
+  // 두 읽기의 전략을 같은 전략끼리 묶고, 모호하다고 표시된 값을 모아 둔다.
+  matches.forEach((match, group) => {
+    for (const [reading, at] of [[first, match.first], [second, match.second]] as const) {
+      const strategy = at === null ? undefined : reading.strategies[at];
+      if (!strategy) continue;
+      const entries: (Entry | undefined)[] = [
+        ...RULE_FIELDS.map(([key]) => strategy.rules[key]),
+        ...strategy.extras,
+        ...strategy.claims,
+      ];
+      for (const entry of entries) {
+        const key = entry?.ambiguity ? figureKey(entry.value, entry.time) : null;
+        if (entry?.ambiguity && key) {
+          vague.push({ key, group, strategyName: `전략 ${group + 1} ${strategy.name}`, why: entry.ambiguity.why });
+        }
+      }
+    }
+  });
+
+  const strategies = matches.map((match, index): DraftStrategy => {
     const a: StrategyReading | undefined = match.first === null ? undefined : first.strategies[match.first];
     const b: StrategyReading | undefined = match.second === null ? undefined : second.strategies[match.second];
     const name = (a ?? b)!.name;
@@ -175,7 +223,7 @@ export function buildDraft(first: Reading, second: Reading, alignment: Alignment
           const identical =
             x && y && normalize(label(x, position)) === normalize(label(y, position)) && normalize(x.value) === normalize(y.value);
           const same = Boolean(identical) || Boolean(x && y && pair.same && sameValue(x.value, y.value, true));
-          return slot(title, section, label((x ?? y)!, position), x, y, same);
+          return slot(title, index, section, label((x ?? y)!, position), x, y, same);
         })
         .filter((s): s is Slot => s !== null);
 
@@ -186,7 +234,7 @@ export function buildDraft(first: Reading, second: Reading, alignment: Alignment
       rules: RULE_FIELDS.map(([key, label]) => {
         const x = present(a?.rules[key]);
         const y = present(b?.rules[key]);
-        return slot(title, "rule", label, x, y, Boolean(x && y && sameValue(x.value, y.value, match.rules[key])));
+        return slot(title, index, "rule", label, x, y, Boolean(x && y && sameValue(x.value, y.value, match.rules[key])));
       }),
       extras: list("extra", match.extras, a?.extras ?? [], b?.extras ?? [], labeled),
       formulas: list("formula", match.formulas, a?.formulas ?? [], b?.formulas ?? [], (_, i) => `수식 ${i + 1}`),
