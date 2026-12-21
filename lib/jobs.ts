@@ -30,6 +30,8 @@ export interface JobView {
   models?: StepModels;
   /** 기본 모델 대신 대체 모델이 처리한 단계 */
   fellBack?: Step[];
+  /** 분당 사용 한도에 걸려 잠시 기다리는 중인지 */
+  waiting?: boolean;
   document?: {
     path: string;
     markdown: string;
@@ -116,6 +118,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
     const state: JobState = storage.loadState(videoId) ?? { videoId };
 
     const enter = (phase: Phase) => {
+      view.waiting = false;
       view.phase = phase;
       view.phaseStartedAt = now().getTime();
     };
@@ -126,6 +129,9 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       const fell = model !== settings[PRIMARY_MODEL[step]];
       state.fellBack = STEPS.filter((item) => (item === step ? fell : (state.fellBack ?? []).includes(item)));
       showModels(view, state);
+    };
+    const waiting = (on: boolean) => {
+      view.waiting = on;
     };
     // 중지한 뒤에 늦게 도착한 결과는 저장하지 않는다.
     const unlessStopped = async <T>(work: Promise<T>): Promise<T> => {
@@ -139,7 +145,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       view.title = state.reading1?.title;
       showModels(view, state);
 
-      const seconds = await unlessStopped(reader.durationSeconds(video, signal));
+      const seconds = await unlessStopped(reader.durationSeconds(video, signal, waiting));
       view.durationSeconds = state.durationSeconds = seconds;
       if (seconds > settings.maxVideoMinutes * 60 * LENGTH_SLACK) {
         storage.appendLog({ type: "rejected_too_long", videoId, durationSeconds: seconds, at: now().toISOString() });
@@ -155,7 +161,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
         if (state[key]) continue;
         enter(key);
         const started = now().getTime();
-        const result = await unlessStopped(reader.read(video, pass, signal, modelFor(key)));
+        const result = await unlessStopped(reader.read(video, pass, signal, modelFor(key), waiting));
         // 시점이 틀린 읽기를 보관하면 나중에 문서를 만들 수 없게 된다. 여기서 버려야 다시 읽는다.
         if (entriesOf(result).some((entry) => !isTimeInVideo(entry.time, seconds))) {
           throw new ReadError("invalid", "영상 시점이 잘못된 값이 있습니다");
@@ -173,7 +179,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       }
 
       enter("comparing");
-      const alignment = await unlessStopped(reader.align(first, second, signal, modelFor("comparing")));
+      const alignment = await unlessStopped(reader.align(first, second, signal, modelFor("comparing"), waiting));
       state.draft = buildDraft(first, second, alignment);
       storage.saveState(state);
       showReview(view, state);

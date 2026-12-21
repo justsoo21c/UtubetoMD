@@ -7,6 +7,8 @@ import { createGeminiReader, type GeminiClient } from "@/lib/gemini";
 
 const video = { uri: "https://www.youtube.com/watch?v=FTeWElC_TN4" };
 const signal = new AbortController().signal;
+/** 분당 한도를 만났을 때 기다리는 시간을 시험에서는 짧게 한다. */
+const quickWait = { ...settings, quotaWaitSeconds: 0.02 };
 
 const output = {
   title: "코인 돈 버는 법",
@@ -91,6 +93,10 @@ describe("Gemini 읽기", () => {
     ["명시되지 않음", false],
     ["별도의 교체 주기나 매도 조건은 없음", true],
     ["명시되지 않은 종목은 제외", true],
+    ["없음", false],
+    ["해당 없음", false],
+    ["없음.", false],
+    ["수수료 없음", true],
   ])("영상에 없다고 적은 값은 값으로 치지 않는다: %s", async (value, kept) => {
     const answer = { title: "t", strategies: [{ name: "s", rules: { weighting: { value, time: "01:00", source: "speech" } } }] };
     const reading = await createGeminiReader(fakeClient(answer).client, settings).read(video, 1, signal);
@@ -135,7 +141,7 @@ describe("Gemini 읽기", () => {
     [{ status: 400, message: "API key not valid" }, "config"],
     [new TypeError("fetch failed"), "temporary"],
   ])("오류를 사람이 알 수 있는 갈래로 나눈다: %o → %s (수용 기준 2·7)", async (error, kind) => {
-    const reader = createGeminiReader(failing(error), settings);
+    const reader = createGeminiReader(failing(error), quickWait);
     await expect(reader.durationSeconds(video, signal)).rejects.toMatchObject({ kind });
     await expect(reader.read(video, 1, signal)).rejects.toMatchObject({ kind });
   });
@@ -255,7 +261,6 @@ describe("기본 모델이 막히면 그 단계만 대체 모델로 넘어간다
 
   test.each([
     ["서버 내부 오류(500)", { status: 500, message: "internal" }],
-    ["분당 한도(429)", { status: 429, message: "quota PerMinute" }],
     ["네트워크 끊김", new TypeError("fetch failed")],
     ["키 오류(401)", { status: 401, message: "bad key" }],
     ["볼 수 없는 영상(403)", { status: 403, message: "no permission" }],
@@ -300,6 +305,88 @@ describe("기본 모델이 막히면 그 단계만 대체 모델로 넘어간다
     const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings);
     await expect(reader.read(video, 1, signal)).rejects.toBeInstanceOf(Error);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  describe("분당 한도에 걸리면 기다렸다 한 번만 다시 요청한다 (수용 기준 35)", () => {
+    const perMinute = { status: 429, message: "429 limit: 250000 input tokens per minute on Free Tier" };
+    const sequence = (...results: unknown[]) => {
+      const models: string[] = [];
+      const create = vi.fn(async (params: unknown) => {
+        models.push((params as { model: string }).model);
+        const next = results[models.length - 1];
+        if (next instanceof Error || (typeof next === "object" && next !== null && "status" in next)) throw next;
+        return stream(events(output));
+      });
+      return { client: { interactions: { create }, models: {} } as unknown as GeminiClient, models, create };
+    };
+
+    test("같은 모델로 한 번 더 요청하고, 기다리는 동안 알린다", async () => {
+      const { client, models } = sequence(perMinute, "ok");
+      const waiting: boolean[] = [];
+      const reading = await createGeminiReader(client, quickWait).read(video, 1, signal, undefined, (on) => waiting.push(on));
+      expect(reading.strategies).toHaveLength(1);
+      expect(models).toEqual([primary, primary]);
+      expect(waiting).toEqual([true, false]);
+    });
+
+    test("기다린 시간은 설정값을 따른다", async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, models } = sequence(perMinute, "ok");
+        const pending = createGeminiReader(client, { ...settings, quotaWaitSeconds: 60 }).read(video, 1, signal);
+        await vi.advanceTimersByTimeAsync(59_000);
+        expect(models).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await pending;
+        expect(models).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("다시 걸리면 더 기다리지 않고 멈춘다", async () => {
+      const { client, models } = sequence(perMinute, perMinute, "ok");
+      await expect(createGeminiReader(client, quickWait).read(video, 1, signal)).rejects.toMatchObject({ kind: "quota" });
+      expect(models).toHaveLength(2);
+    });
+
+    test("기다리는 도중에 중지하면 바로 멈추고 다시 요청하지 않는다", async () => {
+      const controller = new AbortController();
+      const { client, models } = sequence(perMinute, "ok");
+      const pending = createGeminiReader(client, { ...settings, quotaWaitSeconds: 60 }).read(video, 1, controller.signal);
+      setTimeout(() => controller.abort(), 20);
+      await expect(pending).rejects.toBeDefined();
+      expect(models).toHaveLength(1);
+    });
+
+    test("기다린 뒤 과부하이면 대체 모델로 넘어간다", async () => {
+      const { client, models } = sequence(perMinute, overloaded, "ok");
+      await createGeminiReader(client, quickWait).read(video, 1, signal);
+      expect(models).toEqual([primary, primary, fallback]);
+    });
+
+    test.each([
+      ["분당이라는 말이 없는 한도 오류", { status: 429, message: "429 RESOURCE_EXHAUSTED" }],
+      ["받는 도중에 온 한도 알림", null],
+    ])("%s는 기다리지 않고 바로 멈춘다(하루 한도 요청을 낭비하지 않는다)", async (_name, error) => {
+      const create = vi.fn(async () => {
+        if (error) throw error;
+        return stream([{ event_type: "error", error: { code: "resource_exhausted", message: "quota exhausted" } }]);
+      });
+      const waiting: boolean[] = [];
+      const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, quickWait);
+      await expect(reader.read(video, 1, signal, undefined, (on) => waiting.push(on))).rejects.toMatchObject({ kind: "quota" });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(waiting).toEqual([]);
+    });
+
+    test("하루 한도는 기다리지 않고 바로 대체 모델로 간다", async () => {
+      const { client, models } = sequence(perDay, "ok");
+      const waiting: boolean[] = [];
+      await createGeminiReader(client, quickWait).read(video, 1, signal, undefined, (on) => waiting.push(on));
+      expect(models).toEqual([primary, fallback]);
+      expect(waiting).toEqual([]);
+    });
   });
 
   test("SDK가 알아서 다시 보내지 않게 한다. 실패한 요청도 하루 한도에 들어간다", async () => {

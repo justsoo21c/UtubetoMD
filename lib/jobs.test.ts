@@ -253,6 +253,40 @@ describe("문서 만들기", () => {
   });
 });
 
+describe("분당 한도를 기다리는 동안 (수용 기준 35)", () => {
+  test("기다리는 사실이 보이고, 기다림이 끝나면 사라진다", async () => {
+    const seen: (boolean | undefined)[] = [];
+    const jobsRef: { current?: Jobs } = {};
+    const reader = fakeReader({
+      read: async (_video, pass, _signal, _onModel, onWait) => {
+        if (pass === 1) {
+          onWait?.(true);
+          seen.push(jobsRef.current!.view(ID)?.waiting);
+          onWait?.(false);
+          seen.push(jobsRef.current!.view(ID)?.waiting);
+        }
+        return pass === 1 ? same() : different();
+      },
+    });
+    jobsRef.current = make(reader);
+    const view = await run(jobsRef.current);
+    expect(seen).toEqual([true, false]);
+    expect(view.waiting).toBeFalsy();
+  });
+
+  test("기다리다 멈추면 기다리는 중 표시가 남지 않는다", async () => {
+    const reader = fakeReader({
+      read: async (_video, _pass, _signal, _onModel, onWait) => {
+        onWait?.(true);
+        throw new ReadError("quota", "분당 한도");
+      },
+    });
+    const view = await run(make(reader));
+    expect(view).toMatchObject({ phase: "error", error: { kind: "quota" } });
+    expect(view.waiting).toBeFalsy();
+  });
+});
+
 describe("어느 모델이 읽었는지 (수용 기준 20·30·31)", () => {
   const primary = settings.firstReadModel;
   const fallback = settings.fallbackModel;
@@ -371,4 +405,3 @@ describe("어느 모델이 읽었는지 (수용 기준 20·30·31)", () => {
     expect(make(fakeReader()).view(ID)).toMatchObject({ phase: "review", fellBack: ["reading2"] });
   });
 });
-
