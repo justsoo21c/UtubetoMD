@@ -4,9 +4,13 @@ import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { TriangleAlertIcon } from "lucide-react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { fallbackWarning } from "@/lib/document";
 import type { JobView } from "@/lib/jobs";
 
 const PROSE = [
@@ -61,6 +65,7 @@ export function DocumentScreen({ job }: { job: JobView }) {
     .filter(Boolean)
     .join(" · ");
   const post = (url: string) => fetch(url, { method: "POST" }).catch(() => {});
+  const warning = fallbackWarning(job.models, job.fellBack);
 
   return (
     <div className="flex flex-col gap-4">
@@ -70,6 +75,13 @@ export function DocumentScreen({ job }: { job: JobView }) {
           확인 {counts.ownerChecked}곳 반영 · 모호 {counts.ambiguous}곳 · 영상에 없음 {counts.notInVideo}곳
         </p>
       </div>
+      {warning && (
+        <Alert>
+          <TriangleAlertIcon />
+          <AlertTitle>대체 모델이 읽은 결과입니다</AlertTitle>
+          <AlertDescription>{warning}</AlertDescription>
+        </Alert>
+      )}
       <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,300px)]">
         <Tabs defaultValue="preview" className="flex min-w-0 flex-col gap-3">
           <TabsList>

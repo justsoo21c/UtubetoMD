@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -126,6 +126,7 @@ export function ReviewScreen({
   agreedCount,
   busy,
   error,
+  warning,
   onSubmit,
 }: {
   videoId: string;
@@ -133,6 +134,8 @@ export function ReviewScreen({
   agreedCount: number;
   busy?: boolean;
   error?: string;
+  /** 대체 모델이 읽었을 때의 경고 */
+  warning?: string | null;
   onSubmit: (decisions: Decisions) => void;
 }) {
   const [picks, setPicks] = useState<Record<string, Picked>>({});
@@ -152,10 +155,19 @@ export function ReviewScreen({
     </Alert>
   );
 
+  const caution = warning && (
+    <Alert>
+      <TriangleAlertIcon />
+      <AlertTitle>대체 모델이 읽은 결과입니다</AlertTitle>
+      <AlertDescription>{warning}</AlertDescription>
+    </Alert>
+  );
+
   if (items.length === 0) {
     return (
       <div className="flex max-w-xl flex-col gap-4">
         <h1 className="text-2xl font-semibold tracking-tight">확인할 곳 0곳</h1>
+        {caution}
         <Alert>
           <AlertTitle>두 번 읽은 결과가 모두 같았습니다</AlertTitle>
           <AlertDescription>
@@ -183,6 +195,7 @@ export function ReviewScreen({
           {agreedCount}곳은 두 번 모두 같았습니다.
         </p>
       </div>
+      {caution}
       <div className="grid items-start gap-5 md:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
         <div className="flex flex-col gap-2 md:sticky md:top-4">
           <iframe

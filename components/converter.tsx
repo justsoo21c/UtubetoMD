@@ -8,6 +8,7 @@ import { ReadingScreen } from "@/components/reading-screen";
 import { ReviewScreen } from "@/components/review-screen";
 import { StartScreen } from "@/components/start-screen";
 import { Button } from "@/components/ui/button";
+import { fallbackWarning } from "@/lib/document";
 import type { JobView } from "@/lib/jobs";
 import type { Decisions } from "@/lib/types";
 
@@ -112,6 +113,7 @@ export function Converter() {
           agreedCount={job.review!.agreedCount}
           busy={busy}
           error={error}
+          warning={fallbackWarning(job.models, job.fellBack)}
           onSubmit={makeDocument}
         />
       );
