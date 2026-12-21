@@ -13,6 +13,7 @@ import {
   type Reading,
   type RuleKey,
   type Source,
+  type StrategyReading,
 } from "@/lib/types";
 
 export type GeminiClient = Pick<GoogleGenAI, "interactions" | "models">;
@@ -40,6 +41,7 @@ const READ_PROMPT = `이 영상에서 투자 전략의 매매 규칙을 뽑아�
 
 항목
 - rules: 정해진 아홉 항목. 조건이 여러 개면 한 항목에 모두 적는다.
+- period는 종목을 얼마나 들고 있는지, 얼마마다 바꾸는지(예: 7일, 3개월마다)만 적는다. 성과를 계산한 과거 구간(예: 2020~2026년)은 period가 아니라 backtest_period에 적는다.
 - extras: 아홉 항목에 들어가지 않는 매매 조건.
 - formulas: 영상이 보여 주거나 말한 수식, 또는 계산 방법을 분명히 정의한 것만 수식으로 옮긴다.
 - claims: 출연자가 말한 성과 수치. label에 무엇의 수치인지(예: 연복리, MDD, 기간), value에 값.
@@ -176,6 +178,39 @@ const parseLabeled = (value: unknown): LabeledEntry[] =>
     return entry ? [{ ...entry, label: text(object(item).label) || "기타" }] : [];
   });
 
+/** 날짜 한 조각: 연도(네 자리), 월(뒤에 일이 붙을 수 있음), "~" 뒤의 두 자리 연도(2020~26년). 더 긴 숫자의 일부(2020개)는 연도가 아니다. */
+const DATE_PART = /(?<!\d)(?:19|20)\d{2}(?!\d)\s*년?|\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?|(?<=[~\-–—]\s*)\d{2}\s*년?/g;
+
+/**
+ * 값이 날짜 범위뿐인지 본다. 날짜 조각을 지우고 "~", "-", "부터", "까지"와 공백도 지웠을 때 아무것도 남지 않아야 하고,
+ * 날짜 조각이 둘 이상이며 그중 연도가 있어야 한다. "분기별", "3개월 보유", "7일", "2020년 이후"처럼
+ * 다른 말이 붙었거나 날짜가 하나뿐이면 범위가 아니다.
+ */
+function isDateRange(value: string): boolean {
+  const parts = value.match(DATE_PART) ?? [];
+  if (parts.length < 2 || !parts.some((part) => /\d{4}/.test(part))) return false;
+  return value.replace(DATE_PART, "").replace(/부터|까지|[~\-–—\s]/g, "") === "";
+}
+
+/**
+ * 읽기 결과의 보유 기간·리밸런싱 주기 칸에 달력 날짜 범위만 들어온 경우(수용 기준 37).
+ * 두 읽기가 같은 실수를 하면 같은 값이라 확인 카드 없이 지나가므로, 읽자마자 백테스트 기간으로 옮긴다.
+ * 값, 시점, 출처, 인용은 그대로 둔다. 백테스트 기간에 이미 값이 있으면, 같은 범위일 때만 버리고
+ * 다르면 기타 조건으로 남겨 두 읽기가 다를 때 확인 카드로 보이게 한다.
+ */
+function fixPeriodField(
+  rules: StrategyReading["rules"],
+  extras: LabeledEntry[],
+): Pick<StrategyReading, "rules" | "extras"> {
+  const { period, ...rest } = rules;
+  if (!period || !isDateRange(period.value)) return { rules, extras };
+  const existing = rest.backtest_period;
+  if (!existing) return { rules: { ...rest, backtest_period: period }, extras };
+  const digits = (entry: Entry) => entry.value.match(/\d+/g)?.join(",");
+  if (digits(existing) === digits(period)) return { rules: rest, extras };
+  return { rules: rest, extras: [...extras, { ...period, label: "주기 칸에 적힌 날짜 범위" }] };
+}
+
 function parseReading(value: unknown): Reading {
   const raw = object(value);
   if (!Array.isArray(raw.strategies)) throw bad();
@@ -185,15 +220,19 @@ function parseReading(value: unknown): Reading {
     strategies: raw.strategies.map((item, position) => {
       const strategy = object(item);
       const rules = object(strategy.rules ?? {});
-      return {
-        name: text(strategy.name) || `이름 없는 전략 ${position + 1}`,
-        rules: Object.fromEntries(
+      const fixed = fixPeriodField(
+        Object.fromEntries(
           RULE_FIELDS.flatMap(([key]) => {
             const entry = rules[key] ? parseEntry(rules[key]) : undefined;
             return entry ? [[key, entry]] : [];
           }),
         ),
-        extras: parseLabeled(strategy.extras),
+        parseLabeled(strategy.extras),
+      );
+      return {
+        name: text(strategy.name) || `이름 없는 전략 ${position + 1}`,
+        rules: fixed.rules,
+        extras: fixed.extras,
         formulas: parseList(strategy.formulas),
         claims: parseLabeled(strategy.claims),
       };

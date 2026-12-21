@@ -416,3 +416,83 @@ describe("서버 쪽 외부 통신 (수용 기준 26)", () => {
     expect(new Set(hosts)).toEqual(new Set(["generativelanguage.googleapis.com"]));
   });
 });
+
+describe("주기 칸에 들어온 날짜 범위는 백테스트 기간으로 옮긴다 (수용 기준 37)", () => {
+  const entry = (value: string, extra = {}) => ({ value, time: "09:20", source: "screen_table", quote: "2020~26년", ...extra });
+  const readStrategy = async (rules: Record<string, unknown>) => {
+    const answer = { title: "t", strategies: [{ name: "s", rules }] };
+    return (await createGeminiReader(fakeClient(answer).client, settings).read(video, 1, signal)).strategies[0];
+  };
+  const read = async (rules: Record<string, unknown>) => (await readStrategy(rules)).rules;
+
+  test("연도가 든 날짜 범위만 있으면 백테스트 기간으로 옮기고, 시점·출처·인용은 그대로 둔다", async () => {
+    const rules = await read({ period: entry("2020년~2026년") });
+    expect(rules).not.toHaveProperty("period");
+    expect(rules.backtest_period).toEqual({ value: "2020년~2026년", time: "09:20", source: "screen_table", quote: "2020~26년" });
+  });
+
+  test.each([
+    ["2025년 10월부터 2026년 7월까지"],
+    ["2020~26년"],
+    ["2020년 3월 1일~2026년 7월 31일"],
+    ["2018-2026"],
+  ])("연도와 월·일이 든 구간도 옮긴다: %s", async (value) => {
+    const rules = await read({ period: entry(value) });
+    expect(rules).not.toHaveProperty("period");
+    expect(rules.backtest_period?.value).toBe(value);
+  });
+
+  test("백테스트 기간에 같은 범위가 이미 있으면 주기 칸의 값만 버린다", async () => {
+    const strategy = await readStrategy({
+      period: entry("2020년~2026년"),
+      backtest_period: entry("2020~2026년", { time: "12:18" }),
+    });
+    expect(strategy.rules).not.toHaveProperty("period");
+    expect(strategy.rules.backtest_period).toMatchObject({ value: "2020~2026년", time: "12:18" });
+    expect(strategy.extras).toEqual([]);
+  });
+
+  test("백테스트 기간에 다른 범위가 이미 있으면 주기 칸의 값을 기타 조건으로 남겨 두 읽기가 다를 때 카드가 되게 한다", async () => {
+    const strategy = await readStrategy({
+      period: entry("2020년~2026년"),
+      backtest_period: entry("2018년~2026년", { time: "12:18" }),
+    });
+    expect(strategy.rules).not.toHaveProperty("period");
+    expect(strategy.rules.backtest_period).toMatchObject({ value: "2018년~2026년", time: "12:18" });
+    expect(strategy.extras).toEqual([
+      { label: "주기 칸에 적힌 날짜 범위", value: "2020년~2026년", time: "09:20", source: "screen_table", quote: "2020~26년" },
+    ]);
+  });
+
+  test.each([
+    ["7일"],
+    ["3개월마다 교체"],
+    ["매월 첫 거래일"],
+    ["2020년부터 매월 리밸런싱"],
+    ["2020년 1월 1일부터 7일마다"],
+    ["분기마다"],
+    ["1월 1일"],
+    ["2020년부터 분기별 리밸런싱"],
+    ["2026년 월말 교체"],
+    ["2020년 1월 3개월 보유"],
+    ["2020년 3월 2주 보유"],
+    ["상위 2020개 종목 보유"],
+    ["2000일"],
+    ["2020년 7일"],
+    ["2020년"],
+    ["2020년 이후"],
+    ["2020년부터 현재까지"],
+  ])("날짜 범위가 아니면 주기 칸에 그대로 둔다: %s", async (value) => {
+    const rules = await read({ period: entry(value, { source: "speech" }) });
+    expect(rules.period?.value).toBe(value);
+    expect(rules).not.toHaveProperty("backtest_period");
+  });
+
+  test("날짜 범위를 옮겨도 다른 항목은 건드리지 않는다", async () => {
+    const rules = await read({
+      period: entry("2020년~2026년"),
+      weighting: entry("동일 비중", { source: "speech" }),
+    });
+    expect(rules.weighting?.value).toBe("동일 비중");
+  });
+});
