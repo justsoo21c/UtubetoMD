@@ -31,3 +31,15 @@ test("모델 기록이 없는 작업도 그대로 그린다", () => {
   render(<ReadingScreen job={job()} onStop={noop} onHome={noop} />);
   expect(screen.queryByText(NOTE)).toBeNull();
 });
+
+test("분당 한도를 기다리는 중이면 지금 단계 줄에 알린다 (수용 기준 35)", () => {
+  render(<ReadingScreen job={job({ waiting: true })} onStop={noop} onHome={noop} />);
+  const notes = screen.getAllByText("분당 사용 한도에 걸려 잠시 기다리는 중");
+  expect(notes).toHaveLength(1);
+  expect(notes[0].closest("li")?.textContent).toContain("2차 읽기");
+});
+
+test("기다리는 중이 아니면 알리지 않는다", () => {
+  render(<ReadingScreen job={job({ waiting: false })} onStop={noop} onHome={noop} />);
+  expect(screen.queryByText("분당 사용 한도에 걸려 잠시 기다리는 중")).toBeNull();
+});

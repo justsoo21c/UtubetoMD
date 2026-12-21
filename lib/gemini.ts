@@ -148,11 +148,13 @@ const text = (value: unknown): string => (typeof value === "string" ? value.trim
 
 /** 지시와 달리 "언급 없음" 같은 말을 값으로 적어 오는 경우 */
 const NOT_STATED = /^(영상에 없음|언급(되지)?\s*(없음|않음)|미언급|미명시|명시(되지)?\s*(않음|없음))/;
+/** 영상에 없는 항목을 비우지 않고 "없음"이라고만 적어 오는 경우. "수수료 없음"처럼 말이 붙은 값은 값이다. */
+const JUST_NONE = /^(해당\s*)?없음[.。]?$/;
 
 function parseEntry(value: unknown): Entry | undefined {
   const raw = object(value);
   const content = text(raw.value);
-  if (!content || NOT_STATED.test(content)) return undefined;
+  if (!content || NOT_STATED.test(content) || JUST_NONE.test(content)) return undefined;
   const unclear = raw.ambiguity ? object(raw.ambiguity) : {};
   const interpretations = array(unclear.interpretations).map(text).filter(Boolean);
   // 이유가 비어 있어도 해석이 있으면 모호한 것이다. 표시 없이 지나가지 않게 한다.
@@ -235,7 +237,11 @@ function toReadError(error: unknown): ReadError {
   if (status === 404 && /model/i.test(message)) return new ReadError("config", detail);
   if (status === 403 || status === 404) return new ReadError("unavailable", detail);
   // 하루 한도인지는 오류 본문의 quotaId(…PerDay…)에만 적혀 올 수 있다.
-  if (status === 429) return new ReadError(/per.?day/i.test(`${message} ${body}`) ? "daily_quota" : "quota", detail);
+  if (status === 429) {
+    const text = `${message} ${body}`;
+    if (/per.?day/i.test(text)) return new ReadError("daily_quota", detail);
+    return new ReadError("quota", detail, false, /per.?minute/i.test(text));
+  }
   if (!status || status === 408 || status >= 500) return new ReadError("temporary", detail, status === 503);
   return new ReadError("invalid", detail);
 }
@@ -272,7 +278,7 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
     }
   }
 
-  /** 모델 하나에 요청 한 번. 실패해도 같은 모델로 다시 보내지 않는다(실패한 요청도 하루 한도에 들어간다). */
+  /** 모델 하나에 요청 한 번. 같은 모델로 다시 보내는 것은 분당 한도 때문에 기다린 뒤 한 번뿐이다(실패한 요청도 하루 한도에 들어간다). */
   async function askOnce(model: string, input: unknown, schema: unknown, signal: AbortSignal): Promise<unknown> {
     const within = limited(signal);
     const events = await client.interactions.create(
@@ -305,28 +311,65 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
     }
   }
 
-  /** 기본 모델이 과부하나 하루 한도로 거절하면 그 단계만 대체 모델로 보낸다. 다른 오류는 그대로 알린다. */
-  async function withFallback<T>(
+  /** 중지하면 기다리다 바로 멈춘다. */
+  const sleep = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const timer = setTimeout(() => (signal.removeEventListener("abort", stop), resolve()), ms);
+      const stop = () => (clearTimeout(timer), reject(signal.reason));
+      signal.addEventListener("abort", stop, { once: true });
+    });
+
+  /** 분당 한도(하루 한도 아님)에 걸리면 설정한 시간 뒤 같은 모델로 한 번만 다시 요청한다. */
+  async function waitingOnce<T>(
     model: string,
     signal: AbortSignal,
     attempt: (model: string) => Promise<T>,
-    onModel?: (model: string) => void,
+    onWait?: (waiting: boolean) => void,
   ): Promise<T> {
-    onModel?.(model);
     try {
       return await attempt(model);
     } catch (error) {
       signal.throwIfAborted();
       const failure = toReadError(error);
-      const blocked = failure.overloaded || failure.kind === "daily_quota";
-      if (!blocked || settings.fallbackModel === model) throw failure;
-      onModel?.(settings.fallbackModel);
-      return attempt(settings.fallbackModel);
+      if (!failure.perMinute) throw failure;
+      onWait?.(true);
+      try {
+        await sleep(settings.quotaWaitSeconds * 1000, signal);
+      } finally {
+        onWait?.(false);
+      }
+      return attempt(model);
     }
   }
 
-  const ask = (model: string, input: unknown, schema: unknown, signal: AbortSignal, onModel?: (model: string) => void) =>
-    withFallback(model, signal, (used) => askOnce(used, input, schema, signal), onModel);
+  /** 기본 모델이 과부하나 하루 한도로 거절하면 그 단계만 대체 모델로 보낸다. 다른 오류는 그대로 알린다. */
+  async function withFallback<T>(
+    model: string,
+    signal: AbortSignal,
+    attempt: (model: string) => Promise<T>,
+    progress: { onModel?: (model: string) => void; onWait?: (waiting: boolean) => void } = {},
+  ): Promise<T> {
+    progress.onModel?.(model);
+    try {
+      return await waitingOnce(model, signal, attempt, progress.onWait);
+    } catch (error) {
+      signal.throwIfAborted();
+      const failure = toReadError(error);
+      const blocked = failure.overloaded || failure.kind === "daily_quota";
+      if (!blocked || settings.fallbackModel === model) throw failure;
+      progress.onModel?.(settings.fallbackModel);
+      return waitingOnce(settings.fallbackModel, signal, attempt, progress.onWait);
+    }
+  }
+
+  const ask = (
+    model: string,
+    input: unknown,
+    schema: unknown,
+    signal: AbortSignal,
+    progress?: { onModel?: (model: string) => void; onWait?: (waiting: boolean) => void },
+  ) => withFallback(model, signal, (used) => askOnce(used, input, schema, signal), progress);
 
   const videoPart = (video: VideoRef) => ({
     type: "video",
@@ -338,33 +381,37 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
   });
 
   return {
-    durationSeconds: (video, signal) =>
+    durationSeconds: (video, signal, onWait) =>
       guarded(signal, async () => {
-        const counted = await withFallback(settings.firstReadModel, signal, (model) =>
-          client.models.countTokens({
-            model,
-            contents: [{ role: "user", parts: [{ fileData: { fileUri: video.uri, mimeType: video.mimeType } }] }],
-            config: { abortSignal: limited(signal) },
-          }),
+        const counted = await withFallback(
+          settings.firstReadModel,
+          signal,
+          (model) =>
+            client.models.countTokens({
+              model,
+              contents: [{ role: "user", parts: [{ fileData: { fileUri: video.uri, mimeType: video.mimeType } }] }],
+              config: { abortSignal: limited(signal) },
+            }),
+          { onWait },
         );
         if (!counted.totalTokens) throw new ReadError("temporary", "영상 길이를 확인하지 못했습니다");
         return Math.round(counted.totalTokens / settings.tokensPerSecond);
       }),
 
-    read: (video, pass, signal, onModel) =>
+    read: (video, pass, signal, onModel, onWait) =>
       guarded(signal, async () => {
         const model = pass === 1 ? settings.firstReadModel : settings.secondReadModel;
         const input = [videoPart(video), { type: "text", text: READ_PROMPT }];
-        return parseReading(await ask(model, input, READ_SCHEMA, signal, onModel));
+        return parseReading(await ask(model, input, READ_SCHEMA, signal, { onModel, onWait }));
       }),
 
-    align: (first, second, signal, onModel) =>
+    align: (first, second, signal, onModel, onWait) =>
       guarded(signal, async () => {
         const data = JSON.stringify({ A: first.strategies, B: second.strategies }, (key, value) =>
           key === "quote" ? undefined : value,
         );
         const input = [{ type: "text", text: `${ALIGN_PROMPT}\n\n${data}` }];
-        return parseAlignment(await ask(settings.compareModel, input, ALIGN_SCHEMA, signal, onModel));
+        return parseAlignment(await ask(settings.compareModel, input, ALIGN_SCHEMA, signal, { onModel, onWait }));
       }),
   };
 }

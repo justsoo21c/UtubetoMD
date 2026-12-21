@@ -75,6 +75,9 @@ export function ReadingScreen({ job, onStop, onHome }: { job: JobView; onStop: (
                   {job.fellBack?.includes(STEP_IDS[index]) && (
                     <span className="block text-xs text-muted-foreground">기본 모델이 막혀 대체 모델 사용</span>
                   )}
+                  {job.waiting && now && !ended && (
+                    <span className="block text-xs text-muted-foreground">분당 사용 한도에 걸려 잠시 기다리는 중</span>
+                  )}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {done ? took(job.passMs[index] ?? null) : now ? (ended ? "멈춤" : "진행 중") : "대기"}

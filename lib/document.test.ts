@@ -139,4 +139,3 @@ describe("전략 문서의 모델 기록 (수용 기준 20)", () => {
     expect(renderDocument(resolved, meta)).not.toContain("models:");
   });
 });
-

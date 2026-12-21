@@ -6,6 +6,8 @@ export const settings = {
   compareModel: "gemini-4-hydrogen",
   /** 위 모델이 과부하(503)나 하루 한도로 거절할 때 그 단계만 대신 처리하는 모델. 같은 이름이면 넘어가지 않는다 */
   fallbackModel: "gemini-3.5-flash-lite",
+  /** 분당 사용 한도에 걸렸을 때 기다렸다 한 번 다시 요청하기까지의 시간(초). 10–300 */
+  quotaWaitSeconds: 60,
   /** 받는 영상의 최대 길이(분). 1–60 */
   maxVideoMinutes: 60,
   /** 영상 1초가 차지하는 토큰 수. 길이를 가늠하는 데 쓴다(2026-12-15 측정 101–105). 90–120 */
@@ -23,6 +25,7 @@ export const settings = {
 export type Settings = typeof settings;
 
 const RANGES = {
+  quotaWaitSeconds: [10, 300],
   maxVideoMinutes: [1, 60],
   tokensPerSecond: [90, 120],
   readTimeoutMinutes: [1, 60],
