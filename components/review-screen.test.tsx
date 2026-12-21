@@ -91,3 +91,22 @@ describe("확인 필요 화면", () => {
     expect(onSubmit).toHaveBeenCalledWith({});
   });
 });
+
+describe("대체 모델 경고 (수용 기준 36)", () => {
+  const warning = "대체 모델로 처리한 단계: 1차 읽기 (gemini-3.5-flash-lite). 영상 시점으로 직접 대조해 주세요.";
+
+  test("확인 카드가 있는 화면 위쪽에 경고를 보인다", () => {
+    render(<ReviewScreen videoId="FTeWElC_TN4" items={[mismatch]} agreedCount={3} warning={warning} onSubmit={vi.fn()} />);
+    expect(screen.getByText(warning)).toBeTruthy();
+  });
+
+  test("확인할 곳이 0곳인 화면에도 경고를 보인다", () => {
+    render(<ReviewScreen videoId="FTeWElC_TN4" items={[]} agreedCount={3} warning={warning} onSubmit={vi.fn()} />);
+    expect(screen.getByText(warning)).toBeTruthy();
+  });
+
+  test("경고가 없으면 아무것도 보이지 않는다", () => {
+    render(<ReviewScreen videoId="FTeWElC_TN4" items={[mismatch]} agreedCount={3} onSubmit={vi.fn()} />);
+    expect(screen.queryByText(/대체 모델/)).toBeNull();
+  });
+});

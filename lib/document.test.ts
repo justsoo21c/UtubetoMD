@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, test } from "vitest";
 
-import { normalizeTime, renderDocument, requestText } from "@/lib/document";
+import { fallbackWarning, normalizeTime, renderDocument, requestText } from "@/lib/document";
 import { RULE_FIELDS, type DocEntry, type Resolved } from "@/lib/types";
 
 const item = (over: Partial<DocEntry>): DocEntry => ({ label: "", value: "", time: "10:31", mark: null, ...over });
@@ -137,5 +137,36 @@ describe("전략 문서의 모델 기록 (수용 기준 20)", () => {
 
   test("모델 기록이 없으면 그 줄을 쓰지 않는다", () => {
     expect(renderDocument(resolved, meta)).not.toContain("models:");
+  });
+});
+
+describe("대체 모델을 썼다는 경고 (수용 기준 36)", () => {
+  const used = { models: { reading1: "gemini-3.5-flash-lite", reading2: "gemini-3.5-flash-lite", comparing: "gemini-4-hydrogen" } };
+
+  test("경고 문장은 대체 모델로 처리한 단계와 모델 이름, 직접 대조하라는 안내를 담는다", () => {
+    const text = fallbackWarning(used.models, ["reading1", "reading2"])!;
+    expect(text).toContain("1차 읽기, 2차 읽기");
+    expect(text).toContain("gemini-3.5-flash-lite");
+    expect(text).not.toContain("비교");
+    expect(text).toContain("두 번 읽은 값이 같아도 틀렸을 수 있습니다");
+    expect(text).toContain("영상 시점으로 직접 대조");
+  });
+
+  test("대체 모델이 처리한 단계가 없으면 경고가 없다", () => {
+    expect(fallbackWarning(used.models, [])).toBeNull();
+    expect(fallbackWarning(undefined, undefined)).toBeNull();
+  });
+
+  test("문서 첫 안내문 아래에 인용문으로 적는다", () => {
+    const md = renderDocument(resolved, { ...meta, ...used, fellBack: ["reading1", "reading2"] });
+    const warning = fallbackWarning(used.models, ["reading1", "reading2"])!;
+    expect(md).toContain(`> ⚠ ${warning}`);
+    expect(md.indexOf("> ⚠")).toBeGreaterThan(md.indexOf("성과 수치는 출연자 주장이며"));
+    expect(md.indexOf("> ⚠")).toBeLessThan(md.indexOf("## 전략 1."));
+  });
+
+  test("넘어간 단계가 없으면 문서에 경고를 쓰지 않는다", () => {
+    expect(renderDocument(resolved, { ...meta, ...used, fellBack: [] })).not.toContain("⚠ 대체 모델");
+    expect(renderDocument(resolved, meta)).not.toContain("> ⚠");
   });
 });

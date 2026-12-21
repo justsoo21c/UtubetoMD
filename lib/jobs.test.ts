@@ -344,6 +344,19 @@ describe("어느 모델이 읽었는지 (수용 기준 20·30·31)", () => {
     );
   });
 
+  test("대체 모델이 읽은 문서에는 경고를 쓰고, 아니면 쓰지 않는다 (수용 기준 36)", async () => {
+    const withFallback = modelled(true);
+    const jobs = (withFallback.jobsRef.current = make(withFallback.reader));
+    await run(jobs);
+    expect(jobs.finalize(ID, { i1: { choice: "first" } }).document!.markdown).toContain("> ⚠ 대체 모델로 처리한 단계: 2차 읽기");
+
+    rmSync(path.join(root, "output"), { recursive: true, force: true });
+    const plain = modelled(false);
+    const again = (plain.jobsRef.current = make(plain.reader));
+    await run(again);
+    expect(again.finalize(ID, { i1: { choice: "first" } }).document!.markdown).not.toContain("> ⚠");
+  });
+
   test("2차 읽기에서 멈췄다 이어 해도 1차 읽기의 모델이 문서에 남는다", async () => {
     let attempt = 0;
     const flaky = fakeReader({

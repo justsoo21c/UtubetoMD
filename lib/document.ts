@@ -1,4 +1,12 @@
-import { NOT_IN_VIDEO, type DocEntry, type DocStrategy, type DocumentMeta, type Resolved, type Step } from "@/lib/types";
+import {
+  NOT_IN_VIDEO,
+  type DocEntry,
+  type DocStrategy,
+  type DocumentMeta,
+  type Resolved,
+  type Step,
+  type StepModels,
+} from "@/lib/types";
 
 const TIME = /^(\d{1,2}):([0-5]\d)$/;
 
@@ -92,9 +100,22 @@ function modelsLine(meta: DocumentMeta): string | null {
   return used.length > 0 ? used.join(", ") : null;
 }
 
+/** 대체 모델이 처리한 단계가 있을 때의 경고 문장. 화면과 문서가 같은 문장을 쓴다. 없으면 null */
+export function fallbackWarning(models: StepModels | undefined, fellBack: Step[] = []): string | null {
+  const steps = STEP_LABEL.filter(([step]) => fellBack.includes(step));
+  if (steps.length === 0) return null;
+  const names = [...new Set(steps.flatMap(([step]) => models?.[step] ?? []))];
+  return [
+    `대체 모델로 처리한 단계: ${steps.map(([, label]) => label).join(", ")}${names.length ? ` (${names.join(", ")})` : ""}.`,
+    "대체 모델은 화면 표를 덜 정확하게 읽을 수 있고, 두 번 읽은 값이 같아도 틀렸을 수 있습니다(예: 값이 엉뚱한 항목 칸에 들어감).",
+    "확인 카드가 없는 값도 영상 시점으로 직접 대조해 주세요.",
+  ].join(" ");
+}
+
 export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
   assertTimes(resolved, meta.durationSeconds);
   const models = modelsLine(meta);
+  const warning = fallbackWarning(meta.models, meta.fellBack);
   const front = [
     "---",
     `title: ${yaml(resolved.title)}`,
@@ -122,6 +143,7 @@ export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
     front,
     `# ${oneLine(resolved.title)}`,
     "이 문서는 영상의 전략 규칙과 수식만 옮겼습니다. 성과 수치는 출연자 주장이며 검증하지 않았습니다.",
+    ...(warning ? [`> ⚠ ${warning}`] : []),
     ...resolved.strategies.map(strategySection),
     "## 확인 기록",
     records,
