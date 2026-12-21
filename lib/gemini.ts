@@ -236,7 +236,7 @@ function toReadError(error: unknown): ReadError {
   if (status === 403 || status === 404) return new ReadError("unavailable", detail);
   // 하루 한도인지는 오류 본문의 quotaId(…PerDay…)에만 적혀 올 수 있다.
   if (status === 429) return new ReadError(/per.?day/i.test(`${message} ${body}`) ? "daily_quota" : "quota", detail);
-  if (!status || status === 408 || status >= 500) return new ReadError("temporary", detail);
+  if (!status || status === 408 || status >= 500) return new ReadError("temporary", detail, status === 503);
   return new ReadError("invalid", detail);
 }
 
@@ -251,7 +251,11 @@ interface StreamEvent {
 /** 받는 도중에 온 오류 알림. 상태 번호가 없어 내용으로 가른다. */
 function streamError(error: StreamEvent["error"] = {}): ReadError {
   const message = `${error.code ?? ""} ${error.message ?? ""}`;
-  return toReadError({ status: /quota|exhausted|too_many/i.test(message) ? 429 : 503, message });
+  if (/quota|exhausted|too_many/i.test(message)) return toReadError({ status: 429, message });
+  // 과부하만 대체 모델로 넘어가는 이유다. 시간 초과 같은 다른 서버 오류는 그대로 알린다.
+  return /service.?unavailable|overload|high.?demand/i.test(message)
+    ? toReadError({ status: 503, message })
+    : new ReadError("temporary", message.slice(0, 200));
 }
 
 export function createGeminiReader(client: GeminiClient, settings: Settings): VideoReader {
@@ -268,7 +272,8 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
     }
   }
 
-  async function ask(model: string, input: unknown, schema: unknown, signal: AbortSignal): Promise<unknown> {
+  /** 모델 하나에 요청 한 번. 실패해도 같은 모델로 다시 보내지 않는다(실패한 요청도 하루 한도에 들어간다). */
+  async function askOnce(model: string, input: unknown, schema: unknown, signal: AbortSignal): Promise<unknown> {
     const within = limited(signal);
     const events = await client.interactions.create(
       {
@@ -280,7 +285,7 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
         input: input as never,
         response_format: { type: "text", mime_type: "application/json", schema: schema as never },
       },
-      { signal: within, maxRetries: 2 },
+      { signal: within, maxRetries: 0 },
     );
     let output = "";
     let status = "";
@@ -300,6 +305,29 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
     }
   }
 
+  /** 기본 모델이 과부하나 하루 한도로 거절하면 그 단계만 대체 모델로 보낸다. 다른 오류는 그대로 알린다. */
+  async function withFallback<T>(
+    model: string,
+    signal: AbortSignal,
+    attempt: (model: string) => Promise<T>,
+    onModel?: (model: string) => void,
+  ): Promise<T> {
+    onModel?.(model);
+    try {
+      return await attempt(model);
+    } catch (error) {
+      signal.throwIfAborted();
+      const failure = toReadError(error);
+      const blocked = failure.overloaded || failure.kind === "daily_quota";
+      if (!blocked || settings.fallbackModel === model) throw failure;
+      onModel?.(settings.fallbackModel);
+      return attempt(settings.fallbackModel);
+    }
+  }
+
+  const ask = (model: string, input: unknown, schema: unknown, signal: AbortSignal, onModel?: (model: string) => void) =>
+    withFallback(model, signal, (used) => askOnce(used, input, schema, signal), onModel);
+
   const videoPart = (video: VideoRef) => ({
     type: "video",
     uri: video.uri,
@@ -312,29 +340,31 @@ export function createGeminiReader(client: GeminiClient, settings: Settings): Vi
   return {
     durationSeconds: (video, signal) =>
       guarded(signal, async () => {
-        const counted = await client.models.countTokens({
-          model: settings.firstReadModel,
-          contents: [{ role: "user", parts: [{ fileData: { fileUri: video.uri, mimeType: video.mimeType } }] }],
-          config: { abortSignal: limited(signal) },
-        });
+        const counted = await withFallback(settings.firstReadModel, signal, (model) =>
+          client.models.countTokens({
+            model,
+            contents: [{ role: "user", parts: [{ fileData: { fileUri: video.uri, mimeType: video.mimeType } }] }],
+            config: { abortSignal: limited(signal) },
+          }),
+        );
         if (!counted.totalTokens) throw new ReadError("temporary", "영상 길이를 확인하지 못했습니다");
         return Math.round(counted.totalTokens / settings.tokensPerSecond);
       }),
 
-    read: (video, pass, signal) =>
+    read: (video, pass, signal, onModel) =>
       guarded(signal, async () => {
         const model = pass === 1 ? settings.firstReadModel : settings.secondReadModel;
         const input = [videoPart(video), { type: "text", text: READ_PROMPT }];
-        return parseReading(await ask(model, input, READ_SCHEMA, signal));
+        return parseReading(await ask(model, input, READ_SCHEMA, signal, onModel));
       }),
 
-    align: (first, second, signal) =>
+    align: (first, second, signal, onModel) =>
       guarded(signal, async () => {
         const data = JSON.stringify({ A: first.strategies, B: second.strategies }, (key, value) =>
           key === "quote" ? undefined : value,
         );
         const input = [{ type: "text", text: `${ALIGN_PROMPT}\n\n${data}` }];
-        return parseAlignment(await ask(settings.compareModel, input, ALIGN_SCHEMA, signal));
+        return parseAlignment(await ask(settings.compareModel, input, ALIGN_SCHEMA, signal, onModel));
       }),
   };
 }

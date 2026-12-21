@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import path from "node:path";
 
 import { isVideoId } from "@/lib/youtube-url";
-import type { Draft, Reading } from "@/lib/types";
+import type { Draft, Reading, Step, StepModels } from "@/lib/types";
 
 export interface JobState {
   videoId: string;
@@ -11,6 +11,10 @@ export interface JobState {
   reading1?: Reading;
   reading2?: Reading;
   draft?: Draft;
+  /** 단계마다 마지막으로 요청을 보낸 모델. 이어 할 때 1차 읽기의 모델을 알려면 보관해야 한다. */
+  models?: StepModels;
+  /** 기본 모델 대신 대체 모델이 처리한 단계 */
+  fellBack?: Step[];
 }
 
 export type LogEvent =

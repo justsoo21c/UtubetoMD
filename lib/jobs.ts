@@ -3,7 +3,7 @@ import { isTimeInVideo, renderDocument, requestText } from "@/lib/document";
 import { ReadError, type ReadErrorKind, type VideoReader, type VideoRef } from "@/lib/reader";
 import { buildDraft, resolveDraft } from "@/lib/review";
 import type { JobState, Storage } from "@/lib/storage";
-import type { Decisions, Reading, ReviewItem } from "@/lib/types";
+import type { Decisions, Reading, ReviewItem, Step, StepModels } from "@/lib/types";
 import { parseYouTubeLink } from "@/lib/youtube-url";
 
 export type Phase = "checking" | "reading1" | "reading2" | "comparing" | "review" | "no_strategy" | "error" | "stopped" | "done";
@@ -26,6 +26,10 @@ export interface JobView {
   review?: { items: ReviewItem[]; agreedCount: number };
   /** 오류가 난 단계 */
   failedAt?: Phase;
+  /** 단계마다 지금까지 요청을 보낸 모델. 대체 모델로 넘어가면 그 모델이 된다. */
+  models?: StepModels;
+  /** 기본 모델 대신 대체 모델이 처리한 단계 */
+  fellBack?: Step[];
   document?: {
     path: string;
     markdown: string;
@@ -56,6 +60,9 @@ const MESSAGES: Record<ReadErrorKind, string> = {
 
 const RUNNING: Phase[] = ["checking", "reading1", "reading2", "comparing"];
 
+const STEPS: Step[] = ["reading1", "reading2", "comparing"];
+const PRIMARY_MODEL = { reading1: "firstReadModel", reading2: "secondReadModel", comparing: "compareModel" } as const;
+
 interface Job {
   view: JobView;
   controller: AbortController;
@@ -74,12 +81,19 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
   const { reader, storage, settings, now = () => new Date() } = deps;
   const jobs = new Map<string, Job>();
 
+  const showModels = (view: JobView, state: Pick<JobState, "models" | "fellBack">) => {
+    view.models = { ...state.models };
+    view.fellBack = [...(state.fellBack ?? [])];
+  };
+
   const blank = (videoId: string, phase: Phase): JobView => ({
     videoId,
     phase,
     phaseStartedAt: now().getTime(),
     passMs: [null, null],
     keptFirst: false,
+    models: {},
+    fellBack: [],
   });
 
   function showReview(view: JobView, state: JobState) {
@@ -91,6 +105,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       durationSeconds: state.durationSeconds,
       review: { items: draft.items, agreedCount: draft.agreedCount },
     });
+    showModels(view, state);
   }
 
   async function run(job: Job) {
@@ -104,6 +119,14 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       view.phase = phase;
       view.phaseStartedAt = now().getTime();
     };
+    // 요청을 보내는 모델을 단계마다 기록한다. 대체 모델로 넘어가면 한 번 더 불린다.
+    // 넘어갔는지는 그때의 설정으로 정해 보관한다. 나중에 설정을 바꿔도 표시가 달라지지 않게 하려는 것이다.
+    const modelFor = (step: Step) => (model: string) => {
+      state.models = { ...state.models, [step]: model };
+      const fell = model !== settings[PRIMARY_MODEL[step]];
+      state.fellBack = STEPS.filter((item) => (item === step ? fell : (state.fellBack ?? []).includes(item)));
+      showModels(view, state);
+    };
     // 중지한 뒤에 늦게 도착한 결과는 저장하지 않는다.
     const unlessStopped = async <T>(work: Promise<T>): Promise<T> => {
       const result = await work;
@@ -114,6 +137,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
     try {
       if (state.draft) return showReview(view, state);
       view.title = state.reading1?.title;
+      showModels(view, state);
 
       const seconds = await unlessStopped(reader.durationSeconds(video, signal));
       view.durationSeconds = state.durationSeconds = seconds;
@@ -131,7 +155,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
         if (state[key]) continue;
         enter(key);
         const started = now().getTime();
-        const result = await unlessStopped(reader.read(video, pass, signal));
+        const result = await unlessStopped(reader.read(video, pass, signal, modelFor(key)));
         // 시점이 틀린 읽기를 보관하면 나중에 문서를 만들 수 없게 된다. 여기서 버려야 다시 읽는다.
         if (entriesOf(result).some((entry) => !isTimeInVideo(entry.time, seconds))) {
           throw new ReadError("invalid", "영상 시점이 잘못된 값이 있습니다");
@@ -149,7 +173,7 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       }
 
       enter("comparing");
-      const alignment = await unlessStopped(reader.align(first, second, signal));
+      const alignment = await unlessStopped(reader.align(first, second, signal, modelFor("comparing")));
       state.draft = buildDraft(first, second, alignment);
       storage.saveState(state);
       showReview(view, state);
@@ -218,7 +242,13 @@ export function createJobs(deps: { reader: VideoReader; storage: Storage; settin
       const converted = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
         .map((part) => String(part).padStart(2, "0"))
         .join("-");
-      const markdown = renderDocument(resolved, { videoId, converted, durationSeconds: state.durationSeconds });
+      const markdown = renderDocument(resolved, {
+        videoId,
+        converted,
+        durationSeconds: state.durationSeconds,
+        models: state.models,
+        fellBack: state.fellBack,
+      });
       const saved = storage.saveDocument(videoId, resolved.title, markdown);
       storage.appendLog({ type: "saved", videoId, file: saved.file, hash: saved.hash, at: today.toISOString() });
       storage.clearState(videoId);

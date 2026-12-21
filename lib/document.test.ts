@@ -121,3 +121,22 @@ describe("S_Info 요청문 (수용 기준 24)", () => {
     expect(text).toMatch(/주장 성과와 나란히/);
   });
 });
+
+describe("전략 문서의 모델 기록 (수용 기준 20)", () => {
+  test("단계마다 쓴 모델을 머리에 적고, 대체 모델로 넘어간 단계에 표시한다", () => {
+    const md = renderDocument(resolved, {
+      ...meta,
+      models: { reading1: "gemini-4-hydrogen", reading2: "gemini-3.5-flash-lite", comparing: "gemini-4-hydrogen" },
+      fellBack: ["reading2"],
+    });
+    expect(md).toContain(
+      'models: "1차 읽기 gemini-4-hydrogen, 2차 읽기 gemini-3.5-flash-lite (대체 모델), 비교 gemini-4-hydrogen"',
+    );
+    expect(md.indexOf("models:")).toBeLessThan(md.indexOf("owner_checked:"));
+  });
+
+  test("모델 기록이 없으면 그 줄을 쓰지 않는다", () => {
+    expect(renderDocument(resolved, meta)).not.toContain("models:");
+  });
+});
+

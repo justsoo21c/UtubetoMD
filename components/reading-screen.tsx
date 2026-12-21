@@ -10,6 +10,7 @@ import type { ErrorKind, JobView, Phase } from "@/lib/jobs";
 import { cn } from "@/lib/utils";
 
 const STEPS = ["1차 읽기: 말과 화면(표·발표 자료·수식)", "2차 읽기: 1차와 따로 다시 읽기", "두 결과 비교: 숫자·수식·조건"];
+const STEP_IDS = ["reading1", "reading2", "comparing"] as const;
 const STEP_OF: Partial<Record<Phase, number>> = { reading1: 0, reading2: 1, comparing: 2 };
 const PROGRESS: Partial<Record<Phase, number>> = { checking: 4, reading1: 15, reading2: 55, comparing: 90 };
 
@@ -69,7 +70,12 @@ export function ReadingScreen({ job, onStop, onHome }: { job: JobView; onStop: (
                 >
                   {done && <CheckIcon className="size-3" />}
                 </span>
-                <span className="flex-1">{label}</span>
+                <span className="flex-1">
+                  {label}
+                  {job.fellBack?.includes(STEP_IDS[index]) && (
+                    <span className="block text-xs text-muted-foreground">기본 모델이 막혀 대체 모델 사용</span>
+                  )}
+                </span>
                 <span className="shrink-0 text-muted-foreground">
                   {done ? took(job.passMs[index] ?? null) : now ? (ended ? "멈춤" : "진행 중") : "대기"}
                 </span>

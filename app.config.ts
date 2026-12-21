@@ -4,6 +4,8 @@ export const settings = {
   firstReadModel: "gemini-4-hydrogen",
   secondReadModel: "gemini-4-hydrogen",
   compareModel: "gemini-4-hydrogen",
+  /** 위 모델이 과부하(503)나 하루 한도로 거절할 때 그 단계만 대신 처리하는 모델. 같은 이름이면 넘어가지 않는다 */
+  fallbackModel: "gemini-3.5-flash-lite",
   /** 받는 영상의 최대 길이(분). 1–60 */
   maxVideoMinutes: 60,
   /** 영상 1초가 차지하는 토큰 수. 길이를 가늠하는 데 쓴다(2026-12-15 측정 101–105). 90–120 */
@@ -36,7 +38,7 @@ export function checkSettings(value: Settings): Settings {
       throw new Error(`app.config.ts의 ${key}는 ${min}–${max} 사이여야 합니다. 지금 값: ${actual}`);
     }
   }
-  for (const key of ["firstReadModel", "secondReadModel", "compareModel"] as const) {
+  for (const key of ["firstReadModel", "secondReadModel", "compareModel", "fallbackModel"] as const) {
     if (!value[key].startsWith("gemini-")) {
       throw new Error(`app.config.ts의 ${key}는 Gemini 모델 이름이어야 합니다. 지금 값: ${value[key]}`);
     }

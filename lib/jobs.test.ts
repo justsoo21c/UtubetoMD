@@ -252,3 +252,123 @@ describe("문서 만들기", () => {
     expect(documents()).toEqual([]);
   });
 });
+
+describe("어느 모델이 읽었는지 (수용 기준 20·30·31)", () => {
+  const primary = settings.firstReadModel;
+  const fallback = settings.fallbackModel;
+
+  /** 2차 읽기만 기본 모델이 막혀 대체 모델로 넘어가는 읽기 서비스 */
+  const modelled = (secondFallsBack: boolean, during?: (view: ReturnType<Jobs["view"]>) => void) => {
+    const jobsRef: { current?: Jobs } = {};
+    const reader = fakeReader({
+      read: async (_video, pass, _signal, onModel) => {
+        onModel?.(primary);
+        if (pass === 2 && secondFallsBack) {
+          onModel?.(fallback);
+          during?.(jobsRef.current!.view(ID));
+        }
+        return pass === 1 ? same() : different();
+      },
+      align: async (_first, _second, _signal, onModel) => {
+        onModel?.(settings.compareModel);
+        return aligned(pairing());
+      },
+    });
+    return { reader, jobsRef };
+  };
+
+  test("단계마다 실제로 쓴 모델과, 대체 모델로 넘어간 단계를 기록한다", async () => {
+    const { reader, jobsRef } = modelled(true);
+    const jobs = (jobsRef.current = make(reader));
+    expect(await run(jobs)).toMatchObject({
+      models: { reading1: primary, reading2: fallback, comparing: settings.compareModel },
+      fellBack: ["reading2"],
+    });
+  });
+
+  test("대체 모델이 필요 없었으면 넘어간 단계가 없다", async () => {
+    const { reader, jobsRef } = modelled(false);
+    const jobs = (jobsRef.current = make(reader));
+    expect(await run(jobs)).toMatchObject({ fellBack: [] });
+  });
+
+  test("읽는 도중에도 넘어갔다는 사실이 보인다 (수용 기준 31)", async () => {
+    let seen: unknown;
+    const { reader, jobsRef } = modelled(true, (view) => (seen = { phase: view?.phase, fellBack: view?.fellBack }));
+    const jobs = (jobsRef.current = make(reader));
+    await run(jobs);
+    expect(seen).toEqual({ phase: "reading2", fellBack: ["reading2"] });
+  });
+
+  test("문서 머리에 단계마다 쓴 모델을 적고 넘어간 단계는 그렇다고 적는다 (수용 기준 20)", async () => {
+    const { reader, jobsRef } = modelled(true);
+    const jobs = (jobsRef.current = make(reader));
+    await run(jobs);
+    const { markdown } = jobs.finalize(ID, { i1: { choice: "first" } }).document!;
+    expect(markdown).toContain(
+      `models: "1차 읽기 ${primary}, 2차 읽기 ${fallback} (대체 모델), 비교 ${settings.compareModel}"`,
+    );
+  });
+
+  test("2차 읽기에서 멈췄다 이어 해도 1차 읽기의 모델이 문서에 남는다", async () => {
+    let attempt = 0;
+    const flaky = fakeReader({
+      read: async (_video, pass, _signal, onModel) => {
+        attempt += 1;
+        if (pass === 1) {
+          onModel?.(primary);
+          onModel?.(fallback);
+          return same();
+        }
+        onModel?.(primary);
+        if (attempt === 2) throw new ReadError("temporary", "과부하");
+        return different();
+      },
+      align: async (_first, _second, _signal, onModel) => {
+        onModel?.(settings.compareModel);
+        return aligned(pairing());
+      },
+    });
+    expect(await run(make(flaky))).toMatchObject({ phase: "error", keptFirst: true });
+
+    const resumed = make(flaky);
+    expect(await run(resumed)).toMatchObject({ phase: "review", fellBack: ["reading1"] });
+    const { markdown } = resumed.finalize(ID, { i1: { choice: "first" } }).document!;
+    expect(markdown).toContain(`models: "1차 읽기 ${fallback} (대체 모델), 2차 읽기 ${primary}, 비교 ${settings.compareModel}"`);
+  });
+
+  test("멈춘 뒤 설정의 기본 모델을 바꿔도 이미 기록한 표시는 그대로다", async () => {
+    let attempt = 0;
+    const flaky = fakeReader({
+      read: async (_video, pass, _signal, onModel) => {
+        attempt += 1;
+        onModel?.(primary);
+        if (pass === 1) return same();
+        if (attempt === 2) throw new ReadError("temporary", "과부하");
+        return different();
+      },
+      align: async (_first, _second, _signal, onModel) => {
+        onModel?.(settings.compareModel);
+        return aligned(pairing());
+      },
+    });
+    await run(make(flaky));
+    const changed = createJobs({
+      reader: flaky,
+      storage,
+      settings: { ...settings, firstReadModel: "gemini-4-neon" },
+      now: () => new Date(2026, 11, 15, 10, 0),
+    });
+    expect(await run(changed)).toMatchObject({ phase: "review", fellBack: [] });
+    const { markdown } = changed.finalize(ID, { i1: { choice: "first" } }).document!;
+    expect(markdown).not.toContain("대체 모델");
+  });
+
+  test("확인 중에 앱을 다시 켜도 넘어간 단계가 남아 있다", async () => {
+    const { reader, jobsRef } = modelled(true);
+    jobsRef.current = make(reader);
+    await run(jobsRef.current);
+    expect(make(fakeReader()).view(ID)).toMatchObject({ phase: "review", fellBack: ["reading2"] });
+  });
+});
+
