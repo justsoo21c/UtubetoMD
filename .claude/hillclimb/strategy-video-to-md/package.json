@@ -1,0 +1,7 @@
+{
+  "name": "utubetomd-eval",
+  "private": true,
+  "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0"
+  }
+}
