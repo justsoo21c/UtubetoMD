@@ -174,6 +174,141 @@ describe("Gemini 읽기", () => {
   });
 });
 
+describe("기본 모델이 막히면 그 단계만 대체 모델로 넘어간다 (수용 기준 30·32)", () => {
+  const primary = settings.firstReadModel;
+  const fallback = settings.fallbackModel;
+  const overloaded = { status: 503, message: "503 gemini-4-hydrogen is currently experiencing high demand" };
+  const perDay = { status: 429, message: "429 quota", body: '{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}' };
+
+  /** 호출마다 모델 이름을 보고 답하거나 오류를 던진다. */
+  function byModel(behavior: Record<string, unknown>, answer: unknown = output) {
+    const create = vi.fn(async (params: unknown) => {
+      const model = (params as { model: string }).model;
+      const result = behavior[model];
+      if (result) throw result;
+      return stream(events(answer));
+    });
+    return { client: { interactions: { create }, models: {} } as unknown as GeminiClient, create };
+  }
+  const modelsOf = (create: { mock: { calls: unknown[][] } }) => create.mock.calls.map(([params]) => (params as { model: string }).model);
+
+  test.each([
+    ["과부하(503)", overloaded],
+    ["하루 한도(429)", perDay],
+  ])("%s이면 같은 모델로 다시 보내지 않고 대체 모델로 읽는다", async (_name, error) => {
+    const { client, create } = byModel({ [primary]: error });
+    const used: string[] = [];
+    const reading = await createGeminiReader(client, settings).read(video, 1, signal, (model) => used.push(model));
+    expect(reading.strategies).toHaveLength(1);
+    expect(modelsOf(create)).toEqual([primary, fallback]);
+    expect(used).toEqual([primary, fallback]);
+  });
+
+  test("비교 단계도 같은 규칙을 따른다", async () => {
+    const answer = { strategies: [{ first: 0, second: 0, rules: [], extras: [], formulas: [], claims: [] }] };
+    const { client, create } = byModel({ [settings.compareModel]: overloaded }, answer);
+    const used: string[] = [];
+    const empty = { title: "", channel: "", strategies: [] };
+    await createGeminiReader(client, settings).align(empty, empty, signal, (model) => used.push(model));
+    expect(modelsOf(create)).toEqual([settings.compareModel, fallback]);
+    expect(used).toEqual([settings.compareModel, fallback]);
+  });
+
+  test("한 단계가 넘어가도 다음 요청은 다시 기본 모델부터 시작한다", async () => {
+    const calls: string[] = [];
+    const create = vi.fn(async (params: unknown) => {
+      const model = (params as { model: string }).model;
+      calls.push(model);
+      if (calls.length === 1) throw overloaded;
+      return stream(events(output));
+    });
+    const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings);
+    await reader.read(video, 1, signal);
+    await reader.read(video, 2, signal);
+    expect(calls).toEqual([primary, fallback, primary]);
+  });
+
+  test("받는 도중에 온 과부하 알림도 대체 모델로 넘어간다", async () => {
+    const calls: string[] = [];
+    const create = vi.fn(async (params: unknown) => {
+      calls.push((params as { model: string }).model);
+      return calls.length === 1
+        ? stream([{ event_type: "error", error: { code: "service_unavailable", message: "high demand" } }])
+        : stream(events(output));
+    });
+    await createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings).read(video, 1, signal);
+    expect(calls).toEqual([primary, fallback]);
+  });
+
+  test("받는 도중의 시간 초과 알림은 넘어가지 않고 그대로 알린다", async () => {
+    const create = vi.fn(async () => stream([{ event_type: "error", error: { code: "gateway_timeout", message: "Deadline expired" } }]));
+    const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings);
+    await expect(reader.read(video, 1, signal)).rejects.toMatchObject({ kind: "temporary" });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  test("대체 모델도 거절하면 멈추고 그 이유를 알린다", async () => {
+    const { client, create } = byModel({ [primary]: overloaded, [fallback]: perDay });
+    await expect(createGeminiReader(client, settings).read(video, 1, signal)).rejects.toMatchObject({ kind: "daily_quota" });
+    expect(modelsOf(create)).toEqual([primary, fallback]);
+  });
+
+  test.each([
+    ["서버 내부 오류(500)", { status: 500, message: "internal" }],
+    ["분당 한도(429)", { status: 429, message: "quota PerMinute" }],
+    ["네트워크 끊김", new TypeError("fetch failed")],
+    ["키 오류(401)", { status: 401, message: "bad key" }],
+    ["볼 수 없는 영상(403)", { status: 403, message: "no permission" }],
+  ])("%s은 넘어가지 않고 그대로 알린다", async (_name, error) => {
+    const { client, create } = byModel({ [primary]: error });
+    await expect(createGeminiReader(client, settings).read(video, 1, signal)).rejects.toBeInstanceOf(Error);
+    expect(modelsOf(create)).toEqual([primary]);
+  });
+
+  test("대체 모델이 기본 모델과 같은 이름이면 넘어가지 않는다", async () => {
+    const { client, create } = byModel({ [primary]: overloaded });
+    const same = { ...settings, fallbackModel: primary };
+    await expect(createGeminiReader(client, same).read(video, 1, signal)).rejects.toMatchObject({ kind: "temporary" });
+    expect(modelsOf(create)).toEqual([primary]);
+  });
+
+  test("중지한 요청은 대체 모델로 다시 보내지 않는다", async () => {
+    const controller = new AbortController();
+    const create = vi.fn(async () => {
+      controller.abort();
+      throw overloaded;
+    });
+    const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings);
+    await expect(reader.read(video, 1, controller.signal)).rejects.toBeDefined();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  test("영상 길이를 재는 첫 요청도 같은 규칙으로 넘어간다", async () => {
+    const asked: string[] = [];
+    const countTokens = vi.fn(async (params: { model: string }) => {
+      asked.push(params.model);
+      if (params.model === primary) throw overloaded;
+      return { totalTokens: 101149 };
+    });
+    const client = { interactions: {}, models: { countTokens } } as unknown as GeminiClient;
+    expect(await createGeminiReader(client, settings).durationSeconds(video, signal)).toBe(973);
+    expect(asked).toEqual([primary, fallback]);
+  });
+
+  test("영상이 없다는 알림에 들어 있는 'unavailable'은 과부하로 보지 않는다", async () => {
+    const create = vi.fn(async () => stream([{ event_type: "error", error: { code: "failed", message: "The video is unavailable" } }]));
+    const reader = createGeminiReader({ interactions: { create }, models: {} } as unknown as GeminiClient, settings);
+    await expect(reader.read(video, 1, signal)).rejects.toBeInstanceOf(Error);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  test("SDK가 알아서 다시 보내지 않게 한다. 실패한 요청도 하루 한도에 들어간다", async () => {
+    const { client, create } = fakeClient(output);
+    await createGeminiReader(client, settings).read(video, 1, signal);
+    expect(create.mock.calls[0][1]).toMatchObject({ maxRetries: 0 });
+  });
+});
+
 describe("서버 쪽 외부 통신 (수용 기준 26)", () => {
   afterEach(() => vi.unstubAllGlobals());
 

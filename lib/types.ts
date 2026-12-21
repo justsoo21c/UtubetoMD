@@ -163,8 +163,17 @@ export interface Resolved {
   counts: { ownerChecked: number; ambiguous: number; notInVideo: number };
 }
 
+/** 읽는 세 단계 */
+export type Step = "reading1" | "reading2" | "comparing";
+
+/** 단계마다 실제로 요청을 보낸 모델 */
+export type StepModels = Partial<Record<Step, string>>;
+
 export interface DocumentMeta {
   videoId: string;
   converted: string;
   durationSeconds?: number;
+  models?: StepModels;
+  /** 기본 모델 대신 대체 모델이 처리한 단계 */
+  fellBack?: Step[];
 }

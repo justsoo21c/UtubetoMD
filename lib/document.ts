@@ -1,4 +1,4 @@
-import { NOT_IN_VIDEO, type DocEntry, type DocStrategy, type DocumentMeta, type Resolved } from "@/lib/types";
+import { NOT_IN_VIDEO, type DocEntry, type DocStrategy, type DocumentMeta, type Resolved, type Step } from "@/lib/types";
 
 const TIME = /^(\d{1,2}):([0-5]\d)$/;
 
@@ -77,8 +77,24 @@ function strategySection(strategy: DocStrategy, index: number): string {
   return parts.join("\n\n");
 }
 
+const STEP_LABEL: [Step, string][] = [
+  ["reading1", "1차 읽기"],
+  ["reading2", "2차 읽기"],
+  ["comparing", "비교"],
+];
+
+/** "1차 읽기 모델, 2차 읽기 모델 (대체 모델), 비교 모델". 기록이 없으면 null */
+function modelsLine(meta: DocumentMeta): string | null {
+  const used = STEP_LABEL.flatMap(([step, label]) => {
+    const model = meta.models?.[step];
+    return model ? [`${label} ${model}${meta.fellBack?.includes(step) ? " (대체 모델)" : ""}`] : [];
+  });
+  return used.length > 0 ? used.join(", ") : null;
+}
+
 export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
   assertTimes(resolved, meta.durationSeconds);
+  const models = modelsLine(meta);
   const front = [
     "---",
     `title: ${yaml(resolved.title)}`,
@@ -88,6 +104,7 @@ export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
     ...(meta.durationSeconds ? [`duration: "약 ${Math.max(1, Math.round(meta.durationSeconds / 60))}분"`] : []),
     `converted: ${meta.converted}`,
     "method: 두 번 읽기 비교",
+    ...(models ? [`models: ${yaml(models)}`] : []),
     `owner_checked: ${resolved.counts.ownerChecked}`,
     `ambiguous: ${resolved.counts.ambiguous}`,
     `not_in_video: ${resolved.counts.notInVideo}`,
