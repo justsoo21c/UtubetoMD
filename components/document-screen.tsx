@@ -51,16 +51,33 @@ function CopyButton({
   );
 }
 
+/** 문서 화면 제목 아래 한 줄: 방금 만들었는지, 저장된 걸 열었는지, 예전 문서를 바꿨는지 알려 준다. */
+function originLine(saved: NonNullable<JobView["document"]>): string | null {
+  if (saved.origin === "opened") {
+    return saved.converted
+      ? `${saved.converted}에 변환한 문서를 다시 읽지 않고 열었습니다.`
+      : "저장된 문서를 다시 읽지 않고 열었습니다.";
+  }
+  if (saved.origin === "replaced") {
+    return saved.previousConverted
+      ? `${saved.previousConverted}에 만든 예전 문서를 이 문서로 바꿨습니다.`
+      : "예전 문서를 이 문서로 바꿨습니다.";
+  }
+  return null;
+}
+
 export function DocumentScreen({ job }: { job: JobView }) {
-  const { path, markdown, request, converted, counts } = job.document!;
+  const saved = job.document!;
+  const { path, markdown, request, converted, counts } = saved;
   const body = markdown.replace(/^---\n[\s\S]*?\n---\n\n/, "");
+  const origin = originLine(saved);
   const meta = [
     `원본 https://youtu.be/${job.videoId}`,
     job.channel,
     job.durationSeconds && `약 ${Math.max(1, Math.round(job.durationSeconds / 60))}분`,
-    `${converted} 변환`,
-    "두 번 읽기 비교",
-    `사장 확인 ${counts.ownerChecked}곳`,
+    converted && `${converted} 변환`,
+    counts && "두 번 읽기 비교",
+    counts && `사장 확인 ${counts.ownerChecked}곳`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -70,10 +87,15 @@ export function DocumentScreen({ job }: { job: JobView }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">문서가 저장됐습니다</h1>
-        <p className="text-sm text-muted-foreground">
-          확인 {counts.ownerChecked}곳 반영 · 모호 {counts.ambiguous}곳 · 영상에 없음 {counts.notInVideo}곳
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {saved.origin === "opened" ? "저장된 문서입니다" : "문서가 저장됐습니다"}
+        </h1>
+        {origin && <p className="text-sm text-muted-foreground">{origin}</p>}
+        {counts && (
+          <p className="text-sm text-muted-foreground">
+            확인 {counts.ownerChecked}곳 반영 · 모호 {counts.ambiguous}곳 · 영상에 없음 {counts.notInVideo}곳
+          </p>
+        )}
       </div>
       {warning && (
         <Alert>

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -35,8 +35,8 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 const make = (reader: VideoReader) => createJobs({ reader, storage, settings, now: () => new Date(2026, 11, 15, 10, 0) });
 const documents = () => (existsSync(path.join(root, "output")) ? readdirSync(path.join(root, "output")).filter((f) => f.endsWith(".md")) : []);
 
-async function run(jobs: Jobs, link = LINK) {
-  expect(jobs.start(link)).toMatchObject({ ok: true });
+async function run(jobs: Jobs, link = LINK, options?: { reconvert?: boolean }) {
+  expect(jobs.start(link, options)).toMatchObject({ ok: true });
   await jobs.settled(ID);
   return jobs.view(ID)!;
 }
@@ -230,7 +230,8 @@ describe("문서 만들기", () => {
     jobs.finalize(ID, {});
     const renamed = fakeReader({ read: async () => ({ ...same(), title: "제목이 달라졌다" }) });
     const again = make(renamed);
-    await run(again);
+    // 이미 변환한 영상은 안내를 거쳐 "다시 변환"을 골라야 읽기를 시작한다 (재변환 확인 기준 2·9).
+    await run(again, LINK, { reconvert: true });
     again.finalize(ID, {});
     expect(documents()).toEqual(["FTeWElC_TN4_코인-돈-버는-법-3가지.md"]);
     expect(readFileSync(path.join(root, "output", documents()[0]), "utf8")).toContain("# 제목이 달라졌다");
@@ -250,6 +251,273 @@ describe("문서 만들기", () => {
     expect(await run(jobs)).toMatchObject({ phase: "error", error: { message: expect.stringMatching(/영상 시점/) } });
     expect(() => jobs.finalize(ID, {})).toThrow();
     expect(documents()).toEqual([]);
+  });
+});
+
+describe("이미 변환한 영상 (재변환 확인 명세)", () => {
+  const FILE = "FTeWElC_TN4_코인-돈-버는-법-3가지.md";
+  const review = () => fakeReader({ read: async (_video, pass) => (pass === 1 ? same() : different()) });
+  const at = (day: number) => new Date(2026, 11, day, 10, 0);
+  const makeAt = (reader: VideoReader, day: number) => createJobs({ reader, storage, settings, now: () => at(day) });
+  const docFile = () => path.join(root, "output", FILE);
+
+  /** 12월 15일에 한 번 변환해 둔 상태. 확인할 곳 1곳을 "1차 값"으로 골랐다. */
+  async function converted() {
+    const jobs = makeAt(review(), 15);
+    await run(jobs);
+    return jobs.finalize(ID, { i1: { choice: "first" } });
+  }
+
+  describe("읽기 전에 알리기 (기준 1·2·3·5)", () => {
+    test("문서가 있으면 읽기를 시작하지 않고 파일 이름과 마지막 변환 날짜를 알린다", async () => {
+      await converted();
+      const reader = review();
+      const jobs = makeAt(reader, 22);
+      expect(jobs.start(LINK)).toEqual({
+        ok: false,
+        reason: expect.stringMatching(/이미 변환/),
+        existing: { videoId: ID, file: FILE, converted: "2026-12-15" },
+      });
+      // 사장이 고르기 전에는 영상 길이를 재는 요청도 나가지 않는다.
+      expect(reader.durationSeconds).not.toHaveBeenCalled();
+      expect(reader.read).not.toHaveBeenCalled();
+      expect(reader.align).not.toHaveBeenCalled();
+      expect(jobs.view(ID)).toBeNull();
+    });
+
+    test.each([
+      `https://www.youtube.com/watch?v=${ID}&t=95s&list=PL1x`,
+      `https://youtu.be/${ID}?si=abc`,
+      `https://www.youtube.com/shorts/${ID}`,
+      `https://www.youtube.com/live/${ID}`,
+      `m.youtube.com/watch?v=${ID}`,
+    ])("링크 모양이 달라도 영상 ID가 같으면 같은 영상이다: %s", async (link) => {
+      await converted();
+      expect(makeAt(review(), 22).start(link)).toMatchObject({ ok: false, existing: { videoId: ID, file: FILE } });
+    });
+
+    test("날짜는 그 영상의 마지막 저장 기록에서 가져온다", async () => {
+      await converted();
+      storage.appendLog({ type: "saved", videoId: ID, file: FILE, hash: "0".repeat(64), at: at(20).toISOString() });
+      expect(makeAt(review(), 22).start(LINK)).toMatchObject({ existing: { converted: "2026-12-20" } });
+    });
+
+    test("저장 기록이 없으면 문서 머리의 변환일을 쓴다", async () => {
+      await converted();
+      rmSync(path.join(root, "logs"), { recursive: true, force: true });
+      expect(makeAt(review(), 22).start(LINK)).toMatchObject({ existing: { converted: "2026-12-15" } });
+    });
+
+    test("기록 파일이 깨져 있어도 멈추지 않고 문서 머리의 변환일을 쓴다", async () => {
+      await converted();
+      appendFileSync(path.join(root, "logs", "events.jsonl"), "{깨진 줄\n");
+      expect(makeAt(review(), 22).start(LINK)).toMatchObject({ existing: { converted: "2026-12-15" } });
+    });
+
+    test("기록도 없고 머리도 지워졌으면 날짜를 모른다고 알린다", async () => {
+      await converted();
+      rmSync(path.join(root, "logs"), { recursive: true, force: true });
+      writeFileSync(docFile(), "# 머리 없는 문서\n");
+      expect(makeAt(review(), 22).start(LINK)).toMatchObject({ existing: { file: FILE, converted: null } });
+    });
+
+    test("문서가 없으면(지웠거나 옮겼으면) 저장 기록이 남아 있어도 안내 없이 바로 읽는다", async () => {
+      await converted();
+      renameSync(docFile(), path.join(root, "output", "메모.md"));
+      const reader = review();
+      const jobs = makeAt(reader, 22);
+      expect(jobs.start(LINK)).toMatchObject({ ok: true });
+      await jobs.settled(ID);
+      expect(reader.read).toHaveBeenCalledTimes(2);
+    });
+
+    test("같은 영상을 이미 읽는 중이면 안내 대신 진행 중인 것을 보여 준다", async () => {
+      await converted();
+      const jobs = makeAt(fakeReader({ durationSeconds: () => new Promise(() => {}) }), 22);
+      jobs.start(LINK, { reconvert: true });
+      expect(jobs.start(LINK)).toMatchObject({ ok: true, job: { videoId: ID, phase: "checking" } });
+    });
+  });
+
+  describe("기존 문서 보기 (기준 6·7)", () => {
+    test("다시 읽지 않고 파일의 지금 내용을 완성 화면 자료로 낸다", async () => {
+      const first = await converted();
+      appendFileSync(docFile(), "\n사장이 직접 고친 줄\n");
+      const reader = review();
+      const jobs = makeAt(reader, 22);
+
+      const view = jobs.openExisting(ID);
+      expect(view).toMatchObject({
+        videoId: ID,
+        phase: "done",
+        document: { path: docFile(), converted: "2026-12-15", origin: "opened", counts: first.document!.counts },
+      });
+      expect(view.document!.markdown).toBe(readFileSync(docFile(), "utf8"));
+      expect(view.document!.markdown).toContain("사장이 직접 고친 줄");
+      expect(view.document!.request).toContain(docFile());
+      expect(view.document!.request).toMatch(/전략 1개를 백테스트/);
+      expect(view).toMatchObject({ durationSeconds: 960 });
+      expect(reader.durationSeconds).not.toHaveBeenCalled();
+      expect(reader.read).not.toHaveBeenCalled();
+      // 새로 고침해도 같은 화면이 보인다.
+      expect(jobs.view(ID)).toBe(view);
+    });
+
+    test("머리가 지워진 문서도 열린다. 개수와 날짜는 모른다고 하고 전략 수는 본문에서 센다", async () => {
+      await converted();
+      rmSync(path.join(root, "logs"), { recursive: true, force: true });
+      writeFileSync(docFile(), "# 직접 쓴 문서\n\n## 전략 1. 가\n\n## 전략 2. 나\n");
+      const { document } = makeAt(review(), 22).openExisting(ID);
+      expect(document).toMatchObject({ converted: null, counts: null, origin: "opened" });
+      expect(document!.request).toMatch(/전략 2개를 백테스트/);
+    });
+
+    test("윈도우식 줄바꿈(CRLF)으로 저장된 문서도 머리를 가려 보여 준다", async () => {
+      await converted();
+      writeFileSync(docFile(), readFileSync(docFile(), "utf8").replaceAll("\n", "\r\n"));
+      const { document } = makeAt(review(), 22).openExisting(ID);
+      expect(document!.markdown).not.toContain("\r");
+      expect(document!.markdown).toMatch(/^---\ntitle:/);
+      expect(document).toMatchObject({ converted: "2026-12-15", counts: { ownerChecked: 1 } });
+    });
+
+    test("문서가 없으면 열지 못한다고 알린다", () => {
+      expect(() => makeAt(review(), 22).openExisting(ID)).toThrow(/저장된 문서/);
+    });
+
+    test("다시 변환을 읽는 중에는 진행 중인 작업을 건드리지 않는다", async () => {
+      await converted();
+      const jobs = makeAt(fakeReader({ durationSeconds: () => new Promise(() => {}) }), 22);
+      jobs.start(LINK, { reconvert: true });
+      expect(jobs.openExisting(ID)).toMatchObject({ phase: "checking" });
+      expect(jobs.view(ID)).toMatchObject({ phase: "checking" });
+    });
+
+    // 코드 리뷰에서 나온 지적을 재현: 다른 탭에 남은 안내에서 "기존 문서 보기"를 누르는 경우 (기준 12)
+    test("다시 변환이 확인 화면에 있을 때 기존 문서를 열어도 그 확인 작업은 그대로 남아 저장된다", async () => {
+      await converted();
+      const jobs = makeAt(review(), 22);
+      await run(jobs, LINK, { reconvert: true });
+
+      expect(jobs.openExisting(ID)).toMatchObject({ phase: "review" });
+      const { document } = jobs.finalize(ID, { i1: { choice: "second" } });
+      expect(document).toMatchObject({ origin: "replaced", converted: "2026-12-22" });
+      expect(readFileSync(docFile(), "utf8")).toContain("converted: 2026-12-22");
+    });
+
+    test("앱을 다시 켠 뒤에도 보관된 확인 작업이 있으면 기존 문서 열기가 그것을 덮어쓰지 않는다", async () => {
+      await converted();
+      await run(makeAt(review(), 22), LINK, { reconvert: true });
+      const restarted = makeAt(review(), 22);
+
+      expect(restarted.openExisting(ID)).toMatchObject({ phase: "review" });
+      expect(restarted.finalize(ID, { i1: { choice: "second" } }).document).toMatchObject({ origin: "replaced" });
+    });
+  });
+
+  describe("다시 변환 (기준 9·10·12)", () => {
+    test("두 번 읽기부터 다시 하고, 저장하면 같은 파일이 새 문서로 바뀌며 저장 기록이 하나 더 남는다", async () => {
+      await converted();
+      const before = readFileSync(docFile(), "utf8");
+      const logBefore = readFileSync(path.join(root, "logs", "events.jsonl"), "utf8");
+
+      const reader = review();
+      const jobs = makeAt(reader, 22);
+      expect(await run(jobs, LINK, { reconvert: true })).toMatchObject({ phase: "review" });
+      expect(reader.read.mock.calls.map(([, pass]) => pass)).toEqual([1, 2]);
+
+      const { document } = jobs.finalize(ID, { i1: { choice: "second" } });
+      expect(document).toMatchObject({ origin: "replaced", previousConverted: "2026-12-15", converted: "2026-12-22" });
+      expect(documents()).toEqual([FILE]);
+      const after = readFileSync(docFile(), "utf8");
+      expect(after).not.toBe(before);
+      expect(after).toContain("converted: 2026-12-22");
+      expect(after).toBe(document!.markdown);
+
+      const logAfter = readFileSync(path.join(root, "logs", "events.jsonl"), "utf8");
+      expect(logAfter.startsWith(logBefore)).toBe(true);
+      expect(storage.readLog()).toMatchObject([
+        { type: "saved", videoId: ID, file: FILE },
+        { type: "saved", videoId: ID, file: FILE },
+      ]);
+    });
+
+    test("처음 변환은 예전 문서를 바꾼 것이 아니다", async () => {
+      expect((await converted()).document).toMatchObject({ origin: "saved" });
+      // 두 번째는 기준 2·9에 따라 "다시 변환"을 거쳐야 읽기를 시작한다.
+      const again = makeAt(review(), 15);
+      await run(again, LINK, { reconvert: true });
+      expect(again.finalize(ID, { i1: { choice: "first" } }).document).toMatchObject({ origin: "replaced" });
+    });
+  });
+
+  describe("다시 변환이 문서 만들기까지 가지 않으면 (기준 11)", () => {
+    const failing = (kind: "temporary" | "daily_quota") =>
+      fakeReader({ read: async (_video, pass) => (pass === 2 ? Promise.reject(new ReadError(kind)) : same()) });
+
+    test.each([
+      ["오류로 멈춤", () => failing("temporary"), async (jobs: Jobs) => run(jobs, LINK, { reconvert: true })],
+      ["하루 한도로 멈춤", () => failing("daily_quota"), async (jobs: Jobs) => run(jobs, LINK, { reconvert: true })],
+      [
+        "전략을 찾지 못함",
+        () => fakeReader({ read: async () => reading(), align: async () => aligned() }),
+        async (jobs: Jobs) => run(jobs, LINK, { reconvert: true }),
+      ],
+      [
+        "확인 화면에서 앱을 끔",
+        () => review(),
+        async (jobs: Jobs) => run(jobs, LINK, { reconvert: true }),
+      ],
+      [
+        "읽는 중 중지",
+        () => fakeReader({ read: () => new Promise(() => {}) }),
+        async (jobs: Jobs) => {
+          jobs.start(LINK, { reconvert: true });
+          await vi.waitFor(() => expect(jobs.view(ID)?.phase).toBe("reading1"));
+          jobs.stop(ID);
+        },
+      ],
+    ])("%s: 예전 문서는 그대로 남는다", async (_name, readerOf, act) => {
+      await converted();
+      const before = readFileSync(docFile(), "utf8");
+      const logBefore = readFileSync(path.join(root, "logs", "events.jsonl"), "utf8");
+      await act(makeAt(readerOf(), 22));
+      expect(documents()).toEqual([FILE]);
+      expect(readFileSync(docFile(), "utf8")).toBe(before);
+      expect(readFileSync(path.join(root, "logs", "events.jsonl"), "utf8")).toBe(logBefore);
+    });
+  });
+
+  describe("이어 하기와 함께 쓸 때 (기준 13)", () => {
+    test("1차 결과를 보관한 영상은 안내 없이 이어 가고, 저장하면 예전 문서를 바꾼 것으로 알린다", async () => {
+      await converted();
+      await run(makeAt(failing2(), 22), LINK, { reconvert: true });
+      expect(storage.loadState(ID)).toHaveProperty("reading1");
+
+      const reader = review();
+      const resumed = makeAt(reader, 22);
+      expect(resumed.start(LINK)).toMatchObject({ ok: true });
+      await resumed.settled(ID);
+      expect(reader.read.mock.calls.map(([, pass]) => pass)).toEqual([2]);
+      expect(resumed.finalize(ID, { i1: { choice: "first" } }).document).toMatchObject({
+        origin: "replaced",
+        previousConverted: "2026-12-15",
+      });
+    });
+
+    test("확인하던 초안이 있는 영상도 안내 없이 확인 화면으로 간다", async () => {
+      await converted();
+      await run(makeAt(review(), 22), LINK, { reconvert: true });
+
+      const reader = review();
+      const restarted = makeAt(reader, 22);
+      expect(await run(restarted)).toMatchObject({ phase: "review" });
+      expect(reader.durationSeconds).not.toHaveBeenCalled();
+    });
+
+    function failing2() {
+      return fakeReader({ read: async (_video, pass) => (pass === 2 ? Promise.reject(new ReadError("daily_quota")) : same()) });
+    }
   });
 });
 

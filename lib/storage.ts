@@ -28,6 +28,8 @@ export interface Storage {
   saveState(state: JobState): void;
   clearState(videoId: string): void;
   saveDocument(videoId: string, title: string, markdown: string): { path: string; file: string; hash: string };
+  /** output에 이 영상의 전략 문서가 있으면 파일 이름·경로와 지금 들어 있는 내용(직접 고친 것 포함). 없으면 null */
+  readDocument(videoId: string): { file: string; path: string; markdown: string } | null;
   appendLog(event: LogEvent): void;
   readLog(): LogEvent[];
 }
@@ -53,6 +55,17 @@ export function createStorage(root: string): Storage {
     return videoId;
   };
   const statePath = (videoId: string) => path.join(stateDir, `${checked(videoId)}.json`);
+
+  /** output에 있는 이 영상의 문서 파일 이름. 영상 ID로 시작하는 .md 파일이다. */
+  const documentFile = (videoId: string) => {
+    const prefix = `${checked(videoId)}_`;
+    if (!existsSync(outputDir)) return null;
+    return (
+      readdirSync(outputDir).find(
+        (name) => name.endsWith(".md") && (name.startsWith(prefix) || name === `${videoId}.md`),
+      ) ?? null
+    );
+  };
 
   // 쓰다가 꺼져도 반쪽짜리 파일이 남지 않게 임시 파일에 쓴 뒤 바꿔 넣는다.
   function write(file: string, content: string) {
@@ -81,16 +94,19 @@ export function createStorage(root: string): Storage {
     },
 
     saveDocument(videoId, title, markdown) {
-      const prefix = `${checked(videoId)}_`;
       mkdirSync(outputDir, { recursive: true });
       // 같은 영상은 처음 저장한 이름을 계속 쓴다.
-      const existing = readdirSync(outputDir).find(
-        (name) => name.endsWith(".md") && (name.startsWith(prefix) || name === `${videoId}.md`),
-      );
-      const file = existing ?? (slug(title) ? `${prefix}${slug(title)}.md` : `${videoId}.md`);
+      const file = documentFile(videoId) ?? (slug(title) ? `${videoId}_${slug(title)}.md` : `${videoId}.md`);
       const full = path.join(outputDir, file);
       write(full, markdown);
       return { path: full, file, hash: contentHash(markdown) };
+    },
+
+    readDocument(videoId) {
+      const file = documentFile(videoId);
+      if (!file) return null;
+      const full = path.join(outputDir, file);
+      return { file, path: full, markdown: readFileSync(full, "utf8") };
     },
 
     appendLog(event) {

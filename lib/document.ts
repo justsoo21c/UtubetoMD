@@ -152,10 +152,50 @@ export function renderDocument(resolved: Resolved, meta: DocumentMeta): string {
     .concat("\n");
 }
 
-/** S_Info의 Claude에 붙여 넣는 백테스트 요청문 */
-export function requestText(documentPath: string, strategyCount: number): string {
+/** 저장된 문서의 머리(맨 위 --- 사이)에서 읽을 수 있는 값. 사장이 문서를 고쳤으면 일부가 없을 수 있다. */
+export interface DocumentHeader {
+  converted?: string;
+  channel?: string;
+  durationMinutes?: number;
+  counts?: { ownerChecked: number; ambiguous: number; notInVideo: number };
+  strategyCount: number;
+}
+
+export function parseDocumentHeader(markdown: string): DocumentHeader {
+  // 편집기가 줄바꿈을 CRLF로 바꿔 저장했어도 읽는다.
+  const text = markdown.replaceAll("\r\n", "\n");
+  const front = text.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1] ?? "";
+  const field = (key: string) => front.match(new RegExp(`^${key}: (.*)$`, "m"))?.[1].trim();
+  // 문서를 쓸 때 yaml()이 \와 "를 \로 가렸으므로 같은 규칙으로 되돌린다.
+  const quoted = (value: string | undefined) => {
+    const inner = value?.match(/^"(.*)"$/)?.[1];
+    return inner === undefined ? undefined : inner.replace(/\\(["\\])/g, "$1");
+  };
+  const count = (key: string) => {
+    const value = field(key);
+    return value !== undefined && /^\d+$/.test(value) ? Number(value) : undefined;
+  };
+
+  const converted = field("converted");
+  const minutes = quoted(field("duration"))?.match(/(\d+)분/)?.[1];
+  const [ownerChecked, ambiguous, notInVideo] = [count("owner_checked"), count("ambiguous"), count("not_in_video")];
+
+  return {
+    ...(converted && /^\d{4}-\d{2}-\d{2}$/.test(converted) ? { converted } : {}),
+    ...(quoted(field("channel")) ? { channel: quoted(field("channel")) } : {}),
+    ...(minutes ? { durationMinutes: Number(minutes) } : {}),
+    ...(ownerChecked !== undefined && ambiguous !== undefined && notInVideo !== undefined
+      ? { counts: { ownerChecked, ambiguous, notInVideo } }
+      : {}),
+    strategyCount: (text.match(/^## 전략 \d+\./gm) ?? []).length,
+  };
+}
+
+/** S_Info의 Claude에 붙여 넣는 백테스트 요청문. 전략 수를 모르면(사장이 문서를 고친 경우) 개수 없이 부탁한다. */
+export function requestText(documentPath: string, strategyCount: number | null): string {
+  const strategies = strategyCount ? `전략 ${strategyCount}개를` : "전략을";
   return [
-    `아래 전략 문서를 읽고, S_Info의 원자료로 문서에 있는 전략 ${strategyCount}개를 백테스트해 줘. 문서에 "영상에 없음"이나 "모호"로 적힌 조건은 임의로 정하지 말고 먼저 나에게 물어봐. 결과는 영상의 주장 성과와 나란히 보여 줘.`,
+    `아래 전략 문서를 읽고, S_Info의 원자료로 문서에 있는 ${strategies} 백테스트해 줘. 문서에 "영상에 없음"이나 "모호"로 적힌 조건은 임의로 정하지 말고 먼저 나에게 물어봐. 결과는 영상의 주장 성과와 나란히 보여 줘.`,
     `문서: ${documentPath}`,
   ].join("\n");
 }

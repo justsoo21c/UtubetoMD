@@ -9,7 +9,7 @@ import { ReviewScreen } from "@/components/review-screen";
 import { StartScreen } from "@/components/start-screen";
 import { Button } from "@/components/ui/button";
 import { fallbackWarning } from "@/lib/document";
-import type { JobView } from "@/lib/jobs";
+import type { ExistingDocument, JobView } from "@/lib/jobs";
 import type { Decisions } from "@/lib/types";
 
 const RUNNING = ["checking", "reading1", "reading2", "comparing"];
@@ -19,7 +19,9 @@ const UNREACHABLE = "앱 서버에 연결하지 못했습니다. 앱이 켜져 �
 const remember = (videoId?: string) =>
   window.history.replaceState(null, "", videoId ? `?v=${videoId}` : window.location.pathname);
 
-async function call(url: string, init?: RequestInit): Promise<{ job?: JobView; reason?: string; status: number }> {
+type CallResult = { job?: JobView; reason?: string; existing?: ExistingDocument; status: number };
+
+async function call(url: string, init?: RequestInit): Promise<CallResult> {
   try {
     const response = await fetch(url, init);
     return { ...(await response.json()), status: response.status };
@@ -38,6 +40,8 @@ export function Converter() {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  /** 이미 변환한 영상이라 읽기를 멈추고 사장에게 물어보는 중이면 그 문서 정보 */
+  const [existing, setExisting] = useState<ExistingDocument>();
 
   useEffect(() => {
     const videoId = new URLSearchParams(window.location.search).get("v");
@@ -75,15 +79,33 @@ export function Converter() {
   const home = () => {
     setJob(null);
     setError(undefined);
+    setExisting(undefined);
     remember();
   };
 
-  async function start(link: string) {
+  async function start(link: string, reconvert?: boolean) {
     setBusy(true);
     setError(undefined);
-    const result = await call("/api/jobs", post({ link }));
+    const result = await call("/api/jobs", post({ link, reconvert }));
+    setBusy(false);
+    if (result.existing) {
+      setExisting(result.existing);
+      return;
+    }
+    if (!result.job) return setError(result.reason ?? UNREACHABLE);
+    setExisting(undefined);
+    setJob(result.job);
+    remember(result.job.videoId);
+  }
+
+  /** 이미 저장된 문서를 다시 읽지 않고 그대로 연다. */
+  async function openExisting(videoId: string) {
+    setBusy(true);
+    setError(undefined);
+    const result = await call(`/api/jobs/${encodeURIComponent(videoId)}/existing`, { method: "POST" });
     setBusy(false);
     if (!result.job) return setError(result.reason ?? UNREACHABLE);
+    setExisting(undefined);
     setJob(result.job);
     remember(result.job.videoId);
   }
@@ -103,7 +125,19 @@ export function Converter() {
   }
 
   const screen = () => {
-    if (!job || job.phase === "stopped") return <StartScreen error={error} busy={busy} onStart={start} />;
+    if (!job || job.phase === "stopped") {
+      return (
+        <StartScreen
+          error={error}
+          busy={busy}
+          existing={existing}
+          onStart={(link) => start(link)}
+          onEdit={() => setExisting(undefined)}
+          onOpenExisting={openExisting}
+          onReconvert={(link) => start(link, true)}
+        />
+      );
+    }
     if (job.phase === "review") {
       return (
         <ReviewScreen
