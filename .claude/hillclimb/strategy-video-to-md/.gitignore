@@ -6,3 +6,5 @@ fallback/
 read-*/
 sinfo/
 sinfo-run.log
+list-*/
+list-run.log
