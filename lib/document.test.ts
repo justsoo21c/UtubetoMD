@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, test } from "vitest";
 
-import { fallbackWarning, normalizeTime, renderDocument, requestText } from "@/lib/document";
+import { fallbackWarning, normalizeTime, parseDocumentHeader, renderDocument, requestText } from "@/lib/document";
 import { RULE_FIELDS, type DocEntry, type Resolved } from "@/lib/types";
 
 const item = (over: Partial<DocEntry>): DocEntry => ({ label: "", value: "", time: "10:31", mark: null, ...over });
@@ -119,6 +119,46 @@ describe("S_Info 요청문 (수용 기준 24)", () => {
     expect(text).toMatch(/S_Info의 원자료로.*전략 2개를 백테스트/);
     expect(text).toMatch(/"영상에 없음"이나 "모호".*임의로 정하지 말고 먼저 나에게 물어봐/);
     expect(text).toMatch(/주장 성과와 나란히/);
+  });
+});
+
+describe("저장된 문서를 다시 열 때 머리 읽기 (수용 기준 2·7)", () => {
+  const saved = renderDocument(resolved, meta);
+
+  test("앱이 쓴 문서에서 변환일, 채널, 길이, 개수, 전략 수를 읽는다", () => {
+    expect(parseDocumentHeader(saved)).toEqual({
+      converted: "2026-12-15",
+      channel: "알고 투자",
+      durationMinutes: 16,
+      counts: { ownerChecked: 1, ambiguous: 1, notInVideo: 8 },
+      strategyCount: 1,
+    });
+  });
+
+  test("따옴표가 든 채널 이름도 그대로 읽는다", () => {
+    const quoted = renderDocument({ ...resolved, channel: '알고 "투자" \\ 방' }, meta);
+    expect(parseDocumentHeader(quoted).channel).toBe('알고 "투자" \\ 방');
+  });
+
+  test("편집기가 줄바꿈을 윈도우식(CRLF)으로 바꿔 저장해도 같은 값을 읽는다", () => {
+    expect(parseDocumentHeader(saved.replaceAll("\n", "\r\n"))).toEqual(parseDocumentHeader(saved));
+  });
+
+  test("사장이 머리를 지웠으면 머리에서 읽는 값은 비어 있고, 전략 수는 본문에서 센다", () => {
+    const body = saved.replace(/^---\n[\s\S]*?\n---\n\n/, "");
+    expect(parseDocumentHeader(body)).toEqual({ strategyCount: 1 });
+  });
+
+  test("개수 칸이 숫자가 아니면 개수를 모른다고 본다", () => {
+    const broken = saved.replace("owner_checked: 1", "owner_checked: 많이");
+    expect(parseDocumentHeader(broken).counts).toBeUndefined();
+  });
+
+  test("전략 수를 알 수 없으면 요청문은 개수 없이 부탁한다", () => {
+    const text = requestText("C:\\x.md", null);
+    expect(text).toContain("문서: C:\\x.md");
+    expect(text).toMatch(/문서에 있는 전략을 백테스트/);
+    expect(text).not.toMatch(/\d+개/);
   });
 });
 
