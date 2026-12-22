@@ -8,3 +8,5 @@ sinfo/
 sinfo-run.log
 list-*/
 list-run.log
+detail-*/
+detail-run.log
