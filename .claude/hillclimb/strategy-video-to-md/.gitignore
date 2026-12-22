@@ -4,3 +4,5 @@ baseline/
 v*/
 fallback/
 read-*/
+sinfo/
+sinfo-run.log
