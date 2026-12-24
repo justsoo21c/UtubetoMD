@@ -1,7 +1,7 @@
 @echo off
 rem UtubetoMD 배포본 실행 파일. 더블클릭하면 앱을 켜고 브라우저를 엽니다.
-rem   start-app.bat           앱을 켠다. 처음이거나 만들어 둔 앱이 없으면 먼저 만든다.
-rem   start-app.bat rebuild   코드가 바뀐 뒤 앱을 새로 만들어서 켠다.
+rem   UtubetoMD.bat           앱을 켠다. 처음이거나 만들어 둔 앱이 없으면 먼저 만든다.
+rem   UtubetoMD.bat rebuild   코드가 바뀐 뒤 앱을 새로 만들어서 켠다.
 rem   NO_BROWSER=1 이면 브라우저를 열지 않는다(시험용).
 chcp 65001 >nul
 setlocal
